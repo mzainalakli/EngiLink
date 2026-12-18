@@ -145,7 +145,7 @@ def test_public_api_surface_is_only_intended_methods():
 
 # ---------- chat lewat Api ----------
 def _chat_api(monkeypatch, turns, runner=None):
-    from engilink import gui, secrets
+    from engilink import gui, keystore
     from engilink.agent import ScriptedProvider
 
     sent = []
@@ -153,7 +153,7 @@ def _chat_api(monkeypatch, turns, runner=None):
     api._js = lambda func, *a: sent.append((func, a[0] if a else None))
     api._provider_factory = lambda key, model: ScriptedProvider(turns)
     api._tool_runner = runner
-    monkeypatch.setattr(secrets, "get_key", lambda service="EngiLink": "sk-ant-test-key-0000000000")
+    monkeypatch.setattr(keystore, "get_key", lambda service="EngiLink": "sk-ant-test-key-0000000000")
     return api, sent
 
 
@@ -221,19 +221,19 @@ def test_chat_error_is_friendly_and_history_repaired(home, monkeypatch):
 
 
 def test_chat_without_key_asks_for_key(home, monkeypatch):
-    from engilink import gui, secrets
+    from engilink import gui, keystore
 
-    monkeypatch.setattr(secrets, "get_key", lambda service="EngiLink": None)
+    monkeypatch.setattr(keystore, "get_key", lambda service="EngiLink": None)
     api = gui.Api()
     res = api.chat_send("halo")
     assert res["ok"] is False and res["need_key"] is True
 
 
 def test_save_key_validates_before_storing(home, monkeypatch):
-    from engilink import gui, secrets
+    from engilink import gui, keystore
 
     stored = {}
-    monkeypatch.setattr(secrets, "set_key", lambda k, service="EngiLink": stored.update(k=k))
+    monkeypatch.setattr(keystore, "set_key", lambda k, service="EngiLink": stored.update(k=k))
     monkeypatch.setattr(gui, "validate_key", lambda k: (False, "ditolak"))
     api = gui.Api()
     assert api.save_key("bukan-key")["ok"] is False

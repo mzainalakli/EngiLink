@@ -12,7 +12,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-from . import APP_NAME, __version__, secrets, settings, setup_claude, updater
+from . import APP_NAME, __version__, keystore, settings, setup_claude, updater
 from .agent import (DEFAULT_MODEL, MODELS, Agent, AnthropicProvider, friendly_error,
                     validate_key)
 from .connectors.autocad import AutoCADConnector
@@ -127,7 +127,7 @@ class Api:
 
     # ---------- status ----------
     def get_state(self) -> dict:
-        key = secrets.get_key()
+        key = keystore.get_key()
         return {
             "version": __version__,
             "folder": str(settings.work_folder(self._settings)),
@@ -135,7 +135,7 @@ class Api:
             "git_found": shutil.which("git") is not None,
             "install_command": INSTALL_PS,
             "has_key": bool(key),
-            "key_hint": secrets.hint(key),
+            "key_hint": keystore.hint(key),
             "model": self._settings.get("model", DEFAULT_MODEL),
             "models": [{"id": m, "label": label} for m, label in MODELS],
             "mode": self._settings.get("mode", "chat"),
@@ -200,7 +200,7 @@ class Api:
         return self._tool_runner
 
     def _get_agent(self) -> Agent | None:
-        key = secrets.get_key()
+        key = keystore.get_key()
         if not key:
             return None
         model = self._settings.get("model", DEFAULT_MODEL)
@@ -275,20 +275,20 @@ class Api:
     # ---------- API key & pengaturan ----------
     def save_key(self, key: str) -> dict:
         key = (key or "").strip()
-        if not secrets.looks_like_key(key):
+        if not keystore.looks_like_key(key):
             return {"ok": False, "message": "Key tidak dikenali. API key Anthropic diawali “sk-ant-”."}
         ok, message = validate_key(key)
         if not ok:
             return {"ok": False, "message": message}
         try:
-            secrets.set_key(key)
+            keystore.set_key(key)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "message": f"Tidak bisa menyimpan key dengan aman: {exc}"}
         self._agent = None
-        return {"ok": True, "message": "API key valid dan tersimpan.", "key_hint": secrets.hint(key)}
+        return {"ok": True, "message": "API key valid dan tersimpan.", "key_hint": keystore.hint(key)}
 
     def delete_key(self) -> dict:
-        secrets.delete_key()
+        keystore.delete_key()
         self._agent = None
         return {"ok": True}
 
@@ -452,10 +452,10 @@ def selftest() -> int:
             log("PTY -> Python -> xterm.js ok")
 
             # penyimpanan key aman (Credential Manager)
-            secrets.set_key("sk-ant-selftest-roundtrip", service="EngiLink-selftest")
-            if secrets.get_key(service="EngiLink-selftest") != "sk-ant-selftest-roundtrip":
+            keystore.set_key("sk-ant-selftest-roundtrip", service="EngiLink-selftest")
+            if keystore.get_key(service="EngiLink-selftest") != "sk-ant-selftest-roundtrip":
                 return log("keyring: key tidak terbaca kembali")
-            secrets.delete_key(service="EngiLink-selftest")
+            keystore.delete_key(service="EngiLink-selftest")
             log("keyring ok")
 
             # TLS ke server Claude dari dalam aplikasi (tanpa key: respons 401 pun membuktikan koneksi)

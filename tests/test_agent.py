@@ -6,7 +6,7 @@ import threading
 import pytest
 
 from engilink import agent as agent_mod
-from engilink import preview, secrets
+from engilink import preview, keystore
 from engilink.agent import Agent, ScriptedProvider, Turn, prune_old_images
 from engilink.connectors import autocad
 from engilink.tools import ToolResult, ToolRunner
@@ -134,9 +134,9 @@ def test_friendly_errors():
 
 # ---------- key ----------
 def test_key_helpers():
-    assert secrets.looks_like_key("sk-ant-api03-abcdefghijklmnop")
-    assert not secrets.looks_like_key("abc") and not secrets.looks_like_key("sk-ant- spasi di dalam ya")
-    assert secrets.hint("sk-ant-api03-abcdefghijkl1234") == "sk-ant-…1234"
+    assert keystore.looks_like_key("sk-ant-api03-abcdefghijklmnop")
+    assert not keystore.looks_like_key("abc") and not keystore.looks_like_key("sk-ant- spasi di dalam ya")
+    assert keystore.hint("sk-ant-api03-abcdefghijkl1234") == "sk-ant-…1234"
 
 
 # ---------- ToolRunner dengan server asli ----------
