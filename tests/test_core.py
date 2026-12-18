@@ -136,3 +136,30 @@ def test_server_registers_tools():
     assert {"draw_line", "draw_circle", "draw_rectangle", "add_text", "list_layers",
             "create_layer", "get_entities", "save_document", "run_command",
             "run_script", "autocad_status", "engilink_version"} <= names
+
+
+# ---------- run_script tidak boleh memunculkan dialog ----------
+def test_run_script_disables_filedia_and_restores(tmp_path, monkeypatch):
+    scr = tmp_path / "a.scr"
+    scr.write_text("")
+    sent = []
+
+    class FakeDoc:
+        def GetVariable(self, name):
+            return 1 if name == "FILEDIA" else None
+
+        def SendCommand(self, text):
+            sent.append(text)
+
+    tools = {}
+
+    class FakeMcp:
+        def tool(self):
+            return lambda fn: tools.setdefault(fn.__name__, fn)
+
+    monkeypatch.setattr(autocad.AutoCADConnector, "_doc", classmethod(lambda cls: FakeDoc()))
+    autocad.AutoCADConnector().register(FakeMcp())
+    out = tools["run_script"](str(scr))
+    assert out.startswith("Script dijalankan")
+    assert sent == [f'FILEDIA 0\n_.SCRIPT "{scr}"\nFILEDIA 1\n']
+    assert tools["run_script"](str(tmp_path / "x.txt")).startswith("Ditolak")

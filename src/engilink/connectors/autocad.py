@@ -167,5 +167,13 @@ class AutoCADConnector:
             reason = check_script_path(path)
             if reason:
                 return f"Ditolak: {reason}"
-            doc().SendCommand(f'_.SCRIPT "{path}"\n')
+            document = doc()
+            # Dengan FILEDIA=1, SCRIPT membuka dialog dan mengabaikan path yang diketik.
+            # Matikan sementara, jalankan, lalu kembalikan nilai semula setelah script selesai.
+            try:
+                previous = int(document.GetVariable("FILEDIA"))
+            except Exception:  # noqa: BLE001
+                previous = 1
+            document.SendCommand(
+                f'FILEDIA 0\n_.SCRIPT "{path}"\nFILEDIA {previous}\n')
             return f"Script dijalankan: {path}"
