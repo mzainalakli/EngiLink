@@ -85,6 +85,49 @@ class AutoCADConnector:
         except Exception as exc:  # noqa: BLE001 - tampilkan apa adanya ke pengguna
             return False, str(exc) or "AutoCAD tidak terdeteksi."
 
+    # --- satu Urungkan membatalkan seluruh giliran AI ---
+    def begin_group(self) -> None:
+        try:
+            self._doc().StartUndoMark()
+        except Exception:  # noqa: BLE001 - tidak semua versi mendukung
+            pass
+
+    def end_group(self) -> None:
+        try:
+            self._doc().EndUndoMark()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def collect_entities(self, limit: int = 3000) -> tuple[list[dict], int]:
+        """Baca geometri model space menjadi dict sederhana (lihat preview.py)."""
+        ms = self._doc().ModelSpace
+        out: list[dict] = []
+        skipped = 0
+        for i in range(min(ms.Count, limit)):
+            e = ms.Item(i)
+            kind = e.ObjectName
+            try:
+                if kind == "AcDbLine":
+                    out.append({"t": "line", "p1": tuple(e.StartPoint)[:2], "p2": tuple(e.EndPoint)[:2]})
+                elif kind == "AcDbCircle":
+                    out.append({"t": "circle", "c": tuple(e.Center)[:2], "r": e.Radius})
+                elif kind == "AcDbArc":
+                    out.append({"t": "arc", "c": tuple(e.Center)[:2], "r": e.Radius,
+                                "a0": e.StartAngle, "a1": e.EndAngle})
+                elif kind in ("AcDbPolyline", "AcDb2dPolyline"):
+                    c = list(e.Coordinates)
+                    out.append({"t": "poly", "pts": list(zip(c[0::2], c[1::2])),
+                                "closed": bool(e.Closed)})
+                elif kind in ("AcDbText", "AcDbMText"):
+                    out.append({"t": "text", "p": tuple(e.InsertionPoint)[:2],
+                                "s": e.TextString, "h": getattr(e, "Height", 2.5)})
+                else:
+                    skipped += 1
+            except Exception:  # noqa: BLE001 - satu objek aneh tidak boleh menggagalkan semuanya
+                skipped += 1
+        skipped += max(ms.Count - limit, 0)
+        return out, skipped
+
     def register(self, mcp) -> None:
         doc = self._doc
         pt = self._pt
@@ -141,6 +184,17 @@ class AutoCADConnector:
                 {"type": ms.Item(i).ObjectName, "layer": ms.Item(i).Layer}
                 for i in range(min(ms.Count, limit))
             ]
+
+        @mcp.tool()
+        def get_drawing_preview() -> list:
+            """Gambar ulang isi model space menjadi gambar PNG untuk diperiksa secara visual."""
+            from mcp.server.fastmcp import Image
+
+            from .. import preview
+
+            entities, skipped = self.collect_entities()
+            return [Image(data=preview.render_png(entities), format="png"),
+                    preview.describe(entities, skipped)]
 
         @mcp.tool()
         def save_document() -> str:

@@ -1,0 +1,195 @@
+import asyncio
+import io
+import json
+import threading
+
+import pytest
+
+from engilink import agent as agent_mod
+from engilink import preview, secrets
+from engilink.agent import Agent, ScriptedProvider, Turn, prune_old_images
+from engilink.connectors import autocad
+from engilink.tools import ToolResult, ToolRunner
+
+
+# ---------- penghubung tool ----------
+class FakeRunner:
+    def __init__(self, results=None):
+        self.calls, self.turns = [], []
+        self.results = results or {}
+
+    def definitions(self):
+        return [{"name": "draw_line", "description": "x", "input_schema": {"type": "object"}}]
+
+    def call(self, name, args):
+        self.calls.append((name, args))
+        return self.results.get(name, ToolResult("ok"))
+
+    def begin_turn(self):
+        self.turns.append("begin")
+
+    def end_turn(self):
+        self.turns.append("end")
+
+
+def _tool(name, args=None, tid="t1"):
+    return Turn([{"type": "tool_use", "id": tid, "name": name, "input": args or {}}], "tool_use", (5, 2))
+
+
+def _text(s):
+    return Turn([{"type": "text", "text": s}], "end_turn", (7, 3))
+
+
+def _run(agent, text="halo", confirm=None, stop=None):
+    events = []
+    agent.run_turn(text, events.append, stop or threading.Event(),
+                   confirm or (lambda *a: (True, False)))
+    return events
+
+
+def test_tool_loop_and_group_marks():
+    runner = FakeRunner()
+    prov = ScriptedProvider([_tool("draw_line", {"x1": 0}), _text("selesai")])
+    ag = Agent(prov, runner)
+    ev = _run(ag)
+    assert runner.calls == [("draw_line", {"x1": 0})]
+    assert runner.turns == ["begin", "end"]
+    kinds = [e["type"] for e in ev]
+    assert kinds.count("tool_start") == 1 and kinds.count("tool_result") == 1
+    assert "".join(e["delta"] for e in ev if e["type"] == "text") == "selesai"
+    # tool_result harus dikirim balik ke model, dengan id yang sama
+    second_req = prov.requests[1]
+    assert second_req[-1]["content"][0]["tool_use_id"] == "t1"
+
+
+def test_risky_tool_asks_and_deny_is_reported_to_model():
+    runner = FakeRunner()
+    prov = ScriptedProvider([_tool("run_command", {"command": "_.U"}), _text("baik")])
+    asked = []
+    ag = Agent(prov, runner)
+    _run(ag, confirm=lambda tid, name, args: (asked.append(name) or (False, False)))
+    assert asked == ["run_command"] and runner.calls == []
+    last = prov.requests[1][-1]["content"][0]
+    assert last["is_error"] is True and "menolak" in last["content"][-1]["text"]
+
+
+def test_always_allow_skips_later_prompts():
+    runner = FakeRunner()
+    prov = ScriptedProvider([_tool("run_command", tid="a"), _tool("run_command", tid="b"), _text("x")])
+    asked = []
+    ag = Agent(prov, runner)
+    _run(ag, confirm=lambda *a: (asked.append(1) or (True, True)))
+    assert len(asked) == 1 and len(runner.calls) == 2
+
+
+def test_safe_tools_never_ask():
+    runner = FakeRunner()
+    ag = Agent(ScriptedProvider([_tool("draw_line"), _text("x")]), runner)
+    _run(ag, confirm=lambda *a: pytest.fail("tidak boleh bertanya"))
+
+
+def test_stop_flag_still_answers_every_tool_use():
+    runner = FakeRunner()
+    prov = ScriptedProvider([_tool("draw_line")])
+    stop = threading.Event()
+    stop.set()
+    ag = Agent(prov, runner)
+    _run(ag, stop=stop)
+    assert runner.calls == []
+    # riwayat tetap valid: setiap tool_use punya tool_result
+    assert ag.messages[-1]["content"][0]["type"] == "tool_result"
+
+
+def test_step_limit(monkeypatch):
+    monkeypatch.setattr(agent_mod, "MAX_STEPS", 3)
+    prov = ScriptedProvider([_tool("draw_line", tid=str(i)) for i in range(10)])
+    ev = _run(Agent(prov, FakeRunner()))
+    assert any("terlalu banyak langkah" in e.get("delta", "") for e in ev)
+
+
+def test_prune_old_images_keeps_latest_only():
+    def img_msg(tid):
+        return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": [
+            {"type": "image", "source": {"data": "AAA"}}, {"type": "text", "text": "t"}]}]}
+    msgs = [img_msg("1"), {"role": "assistant", "content": []}, img_msg("2")]
+    prune_old_images(msgs)
+    assert msgs[0]["content"][0]["content"][0]["type"] == "text"
+    assert msgs[2]["content"][0]["content"][0]["type"] == "image"
+
+
+# ---------- pesan error ----------
+def test_friendly_errors():
+    import anthropic
+    import httpx
+
+    def make(cls, status):
+        req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+        return cls("x", response=httpx.Response(status, request=req), body=None)
+
+    assert "tidak valid" in agent_mod.friendly_error(make(anthropic.AuthenticationError, 401))
+    assert "Terlalu banyak" in agent_mod.friendly_error(make(anthropic.RateLimitError, 429))
+    msg = agent_mod.friendly_error(anthropic.APIConnectionError(request=httpx.Request("POST", "https://x")))
+    assert "internet" in msg
+
+
+# ---------- key ----------
+def test_key_helpers():
+    assert secrets.looks_like_key("sk-ant-api03-abcdefghijklmnop")
+    assert not secrets.looks_like_key("abc") and not secrets.looks_like_key("sk-ant- spasi di dalam ya")
+    assert secrets.hint("sk-ant-api03-abcdefghijkl1234") == "sk-ant-…1234"
+
+
+# ---------- ToolRunner dengan server asli ----------
+def test_toolrunner_real_tools_and_errors():
+    runner = ToolRunner()
+    defs = {d["name"]: d for d in runner.definitions()}
+    assert "draw_line" in defs and defs["draw_line"]["input_schema"]["type"] == "object"
+    res = runner.call("engilink_version", {})
+    assert not res.is_error and res.text
+    bad = runner.call("tidak_ada", {})
+    assert bad.is_error
+    blocked = runner.call("run_command", {"command": "(command \"SHELL\")"})
+    assert "Ditolak" in blocked.text
+
+
+# ---------- pratinjau ----------
+ENTS = [
+    {"t": "line", "p1": (0, 0), "p2": (100, 0)},
+    {"t": "circle", "c": (50, 25), "r": 20},
+    {"t": "arc", "c": (0, 0), "r": 30, "a0": 0.0, "a1": 1.5},
+    {"t": "poly", "pts": [(0, 0), (100, 0), (100, 50), (0, 50)], "closed": True},
+    {"t": "text", "p": (10, 10), "s": "Halo", "h": 5},
+]
+
+
+def test_preview_renders_png_and_describes():
+    from PIL import Image
+    png = preview.render_png(ENTS)
+    img = Image.open(io.BytesIO(png))
+    assert img.size == preview.SIZE and img.convert("L").getextrema()[0] < 128  # ada garis gelap
+    text = preview.describe(ENTS, skipped=2)
+    assert "5 entitas" in text and "2 objek lain" in text and "100.0" in text
+    assert Image.open(io.BytesIO(preview.render_png([]))).size == preview.SIZE
+
+
+def test_preview_tool_returns_image_through_runner(monkeypatch):
+    class Ent:
+        def __init__(self, name, **kw):
+            self.ObjectName = name
+            self.__dict__.update(kw)
+
+    class MS:
+        Count = 3
+        items = [Ent("AcDbLine", StartPoint=(0, 0, 0), EndPoint=(10, 0, 0)),
+                 Ent("AcDbCircle", Center=(5, 5, 0), Radius=3),
+                 Ent("AcDbDimension")]
+
+        def Item(self, i):
+            return self.items[i]
+
+    class Doc:
+        ModelSpace = MS()
+
+    monkeypatch.setattr(autocad.AutoCADConnector, "_doc", classmethod(lambda cls: Doc()))
+    res = ToolRunner().call("get_drawing_preview", {})
+    assert not res.is_error and res.image_b64 and "2 entitas" in res.text and "1 objek lain" in res.text

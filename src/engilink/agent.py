@@ -1,0 +1,234 @@
+"""Agen chat: percakapan dengan Claude API yang memakai tool AutoCAD."""
+from __future__ import annotations
+
+import copy
+import threading
+from dataclasses import dataclass, field
+from typing import Callable
+
+from .tools import ToolResult
+
+MODELS = [
+    ("claude-sonnet-5-5", "Sonnet 5.5: seimbang (disarankan)"),
+    ("claude-opus-5-5", "Opus 5.5: paling pintar, lebih mahal"),
+    ("claude-haiku-5-5", "Haiku 5.5: cepat dan hemat"),
+]
+DEFAULT_MODEL = MODELS[0][0]
+MAX_STEPS = 25
+MAX_TOKENS = 8192
+
+# Tool yang hanya membaca atau mudah diurungkan berjalan otomatis; sisanya minta izin.
+NEEDS_CONFIRM = {"run_command", "run_script", "save_document"}
+
+SYSTEM_PROMPT = """Kamu adalah EngiLink, asisten teknik yang mengendalikan AutoCAD milik pengguna lewat tool.
+
+Cara kerja:
+- Jika belum yakin AutoCAD tersambung, panggil autocad_status dulu.
+- Satuan bawaan adalah milimeter, kecuali pengguna menyebut lain.
+- Kelompokkan gambar ke layer bernama jelas (OUTLINE, DIM, TEKS, dst.) sebelum menggambar.
+- Setelah menggambar, panggil get_drawing_preview untuk memeriksa hasilnya dengan matamu sendiri, dan perbaiki bila ada yang salah.
+- Jika ukuran penting tidak disebut, pakai ukuran standar yang wajar dan katakan asumsinya, atau tanya satu pertanyaan singkat bila sangat menentukan.
+- Pakai tool gambar khusus (draw_*, add_text, create_layer) lebih dulu. run_command hanya bila tool khusus tidak cukup; ia meminta izin pengguna.
+- Jawab dalam bahasa yang dipakai pengguna, ringkas dan tanpa jargon. Jelaskan apa yang sudah dibuat dalam satu atau dua kalimat."""
+
+
+@dataclass
+class Turn:
+    """Hasil satu panggilan model: isi asisten, alasan berhenti, (token masuk, token keluar)."""
+    content: list[dict]
+    stop_reason: str
+    usage: tuple[int, int] = (0, 0)
+
+
+# ---------------------------------------------------------------------------
+class AnthropicProvider:
+    def __init__(self, api_key: str, model: str = DEFAULT_MODEL) -> None:
+        import anthropic
+
+        self.model = model
+        self._client = anthropic.Anthropic(api_key=api_key, timeout=120.0, max_retries=3)
+
+    def stream(self, messages, tools, system, on_text: Callable[[str], None],
+               should_stop: Callable[[], bool]) -> Turn:
+        tool_defs = copy.deepcopy(tools)
+        if tool_defs:
+            tool_defs[-1]["cache_control"] = {"type": "ephemeral"}
+        system_blocks = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+        collected: list[str] = []
+        with self._client.messages.stream(
+            model=self.model, max_tokens=MAX_TOKENS, system=system_blocks,
+            tools=tool_defs, messages=messages,
+        ) as stream:
+            for piece in stream.text_stream:
+                collected.append(piece)
+                on_text(piece)
+                if should_stop():
+                    return Turn([{"type": "text", "text": "".join(collected)}] if collected else [],
+                                "stopped")
+            final = stream.get_final_message()
+        content: list[dict] = []
+        for block in final.content:
+            if block.type == "text":
+                content.append({"type": "text", "text": block.text})
+            elif block.type == "tool_use":
+                content.append({"type": "tool_use", "id": block.id, "name": block.name,
+                                "input": block.input})
+        usage = (getattr(final.usage, "input_tokens", 0) or 0,
+                 getattr(final.usage, "output_tokens", 0) or 0)
+        return Turn(content, final.stop_reason or "end_turn", usage)
+
+
+def validate_key(api_key: str) -> tuple[bool, str]:
+    """Uji key dengan satu permintaan ringan. Mengembalikan (ok, pesan)."""
+    try:
+        import anthropic
+
+        anthropic.Anthropic(api_key=api_key, timeout=30.0, max_retries=1).models.list(limit=1)
+        return True, "API key valid."
+    except Exception as exc:  # noqa: BLE001
+        return False, friendly_error(exc)
+
+
+def friendly_error(exc: Exception) -> str:
+    """Pesan yang bisa dipahami pengguna awam, dengan langkah perbaikan."""
+    try:
+        import anthropic
+    except Exception:  # noqa: BLE001
+        return str(exc)
+    if isinstance(exc, anthropic.AuthenticationError):
+        return "API key tidak valid atau sudah dicabut. Periksa key di Pengaturan."
+    if isinstance(exc, anthropic.PermissionDeniedError):
+        return "API key ini tidak punya izin untuk model tersebut. Coba model lain di Pengaturan."
+    if isinstance(exc, getattr(anthropic, "PaymentRequiredError", ())):
+        return "Saldo API habis. Isi saldo di Anthropic Console (menu Billing), lalu coba lagi."
+    if isinstance(exc, anthropic.RateLimitError):
+        return "Terlalu banyak permintaan dalam waktu singkat. Tunggu sebentar lalu coba lagi."
+    if isinstance(exc, (anthropic.APIConnectionError, anthropic.APITimeoutError)):
+        return "Tidak bisa terhubung ke internet atau ke server Claude. Periksa koneksi Anda."
+    if isinstance(exc, anthropic.BadRequestError):
+        text = str(exc).lower()
+        if "credit" in text or "balance" in text:
+            return "Saldo API habis. Isi saldo di Anthropic Console (menu Billing), lalu coba lagi."
+        if "too long" in text or "context" in text or "tokens" in text:
+            return "Percakapan sudah terlalu panjang. Klik “Percakapan baru” untuk memulai lagi."
+        return f"Permintaan ditolak: {exc}"
+    if isinstance(exc, anthropic.APIStatusError):
+        return f"Server Claude bermasalah ({exc.status_code}). Coba lagi beberapa saat."
+    return f"Terjadi kesalahan: {exc}"
+
+
+# ---------------------------------------------------------------------------
+class ScriptedProvider:
+    """Provider palsu berisi jawaban yang sudah ditentukan (untuk tes dan selftest)."""
+
+    model = "scripted"
+
+    def __init__(self, turns: list[Turn]) -> None:
+        self._turns = list(turns)
+        self.requests: list[list[dict]] = []
+
+    def stream(self, messages, tools, system, on_text, should_stop) -> Turn:
+        self.requests.append(copy.deepcopy(messages))
+        turn = self._turns.pop(0)
+        for block in turn.content:
+            if block["type"] == "text":
+                on_text(block["text"])
+        return turn
+
+
+def prune_old_images(messages: list[dict], keep_last: int = 1) -> None:
+    """Hapus gambar dari hasil tool lama agar biaya token tidak membengkak."""
+    holders = [m for m in messages if m["role"] == "user" and isinstance(m["content"], list)
+               and any(b.get("type") == "tool_result" for b in m["content"])]
+    for message in holders[:-keep_last] if keep_last else holders:
+        for block in message["content"]:
+            if block.get("type") != "tool_result" or not isinstance(block.get("content"), list):
+                continue
+            block["content"] = [
+                {"type": "text", "text": "[gambar pratinjau lama dihapus]"}
+                if part.get("type") == "image" else part
+                for part in block["content"]
+            ]
+
+
+@dataclass
+class Agent:
+    provider: object
+    runner: object
+    system: str = SYSTEM_PROMPT
+    messages: list[dict] = field(default_factory=list)
+    always_allow: bool = False
+    _tools: list[dict] | None = None
+
+    def reset(self) -> None:
+        self.messages.clear()
+        self.always_allow = False
+
+    def repair(self) -> None:
+        """Setelah galat di tengah giliran: pastikan riwayat tetap valid untuk permintaan berikutnya."""
+        if not self.messages:
+            return
+        last = self.messages[-1]
+        if last["role"] == "assistant" and isinstance(last["content"], list):
+            pending = [b for b in last["content"] if b.get("type") == "tool_use"]
+            if pending:
+                self.messages.append({"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": b["id"], "is_error": True,
+                     "content": [{"type": "text", "text": "Dibatalkan karena terjadi galat."}]}
+                    for b in pending]})
+
+    def run_turn(self, text: str, emit: Callable[[dict], None],
+                 stop: threading.Event,
+                 confirm: Callable[[str, str, dict], tuple[bool, bool]]) -> None:
+        """Satu giliran: pesan pengguna -> (model -> tool)* -> jawaban akhir."""
+        if self._tools is None:
+            self._tools = self.runner.definitions()
+        self.messages.append({"role": "user", "content": text})
+        self.runner.begin_turn()
+        try:
+            for _ in range(MAX_STEPS):
+                prune_old_images(self.messages)
+                turn = self.provider.stream(
+                    self.messages, self._tools, self.system,
+                    on_text=lambda d: emit({"type": "text", "delta": d}),
+                    should_stop=stop.is_set)
+                if turn.content:
+                    self.messages.append({"role": "assistant", "content": turn.content})
+                emit({"type": "usage", "input": turn.usage[0], "output": turn.usage[1]})
+                if turn.stop_reason != "tool_use":
+                    return
+                self.messages.append({"role": "user", "content": self._run_tools(
+                    turn.content, emit, stop, confirm)})
+                if stop.is_set():
+                    return
+            emit({"type": "text", "delta": "\n\n(Berhenti: terlalu banyak langkah dalam satu permintaan.)"})
+        finally:
+            self.runner.end_turn()
+
+    def _run_tools(self, content, emit, stop, confirm) -> list[dict]:
+        results = []
+        for block in content:
+            if block["type"] != "tool_use":
+                continue
+            name, args, tid = block["name"], block["input"], block["id"]
+            emit({"type": "tool_start", "id": tid, "name": name, "input": args})
+            if stop.is_set():
+                result = ToolResult("Dibatalkan oleh pengguna.", is_error=True)
+            elif name in NEEDS_CONFIRM and not self.always_allow:
+                allowed, always = confirm(tid, name, args)
+                self.always_allow = self.always_allow or (allowed and always)
+                result = (self.runner.call(name, args) if allowed
+                          else ToolResult("Pengguna menolak aksi ini.", is_error=True))
+            else:
+                result = self.runner.call(name, args)
+            emit({"type": "tool_result", "id": tid, "ok": not result.is_error,
+                  "text": result.text[:500], "image": result.image_b64,
+                  "mime": result.image_mime})
+            parts: list[dict] = []
+            if result.image_b64:
+                parts.append({"type": "image", "source": {
+                    "type": "base64", "media_type": result.image_mime, "data": result.image_b64}})
+            parts.append({"type": "text", "text": result.text or "(selesai)"})
+            results.append({"type": "tool_result", "tool_use_id": tid, "content": parts,
+                            "is_error": result.is_error})
+        return results

@@ -139,4 +139,118 @@ def test_public_api_surface_is_only_intended_methods():
     public = {n for n in dir(gui.Api) if not n.startswith("_")}
     assert public == {"get_state", "ping", "selftest_mark", "start_terminal", "write", "resize",
                       "choose_folder", "test_autocad", "check_update", "check_update_quiet",
-                      "install_update"}
+                      "install_update", "chat_send", "chat_stop", "chat_confirm", "chat_reset",
+                      "undo", "save_key", "delete_key", "set_model", "set_mode", "open_url"}
+
+
+# ---------- chat lewat Api ----------
+def _chat_api(monkeypatch, turns, runner=None):
+    from engilink import gui, secrets
+    from engilink.agent import ScriptedProvider
+
+    sent = []
+    api = gui.Api()
+    api._js = lambda func, *a: sent.append((func, a[0] if a else None))
+    api._provider_factory = lambda key, model: ScriptedProvider(turns)
+    api._tool_runner = runner
+    monkeypatch.setattr(secrets, "get_key", lambda service="EngiLink": "sk-ant-test-key-0000000000")
+    return api, sent
+
+
+def _wait_done(sent, timeout=5):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if any(a and a.get("type") == "done" for _, a in sent):
+            return
+        time.sleep(0.02)
+    raise AssertionError("chat tidak selesai")
+
+
+def test_chat_send_streams_events_and_finishes(home, monkeypatch):
+    from engilink.agent import Turn
+    from tests.test_agent import FakeRunner
+
+    turns = [Turn([{"type": "tool_use", "id": "t1", "name": "draw_line", "input": {}}], "tool_use"),
+             Turn([{"type": "text", "text": "beres"}], "end_turn", (3, 4))]
+    api, sent = _chat_api(monkeypatch, turns, FakeRunner())
+    assert api.chat_send("gambar garis")["ok"]
+    _wait_done(sent)
+    types = [a["type"] for _, a in sent]
+    assert types.index("tool_start") < types.index("tool_result") and types[-1] == "done"
+    assert "".join(a["delta"] for _, a in sent if a["type"] == "text") == "beres"
+    assert not api._busy.is_set()
+
+
+def test_chat_confirm_roundtrip(home, monkeypatch):
+    from engilink.agent import Turn
+    from tests.test_agent import FakeRunner
+
+    turns = [Turn([{"type": "tool_use", "id": "c1", "name": "run_command",
+                    "input": {"command": "_.U"}}], "tool_use"),
+             Turn([{"type": "text", "text": "ok"}], "end_turn")]
+    runner = FakeRunner()
+    api, sent = _chat_api(monkeypatch, turns, runner)
+    api.chat_send("urungkan")
+    end = time.monotonic() + 5
+    while not any(a and a.get("type") == "confirm" for _, a in sent) and time.monotonic() < end:
+        time.sleep(0.02)
+    assert runner.calls == []  # belum jalan sebelum diizinkan
+    api.chat_confirm("c1", True, False)
+    _wait_done(sent)
+    assert runner.calls == [("run_command", {"command": "_.U"})]
+
+
+def test_chat_error_is_friendly_and_history_repaired(home, monkeypatch):
+    from engilink import gui
+    from engilink.agent import Agent
+
+    class Boom:
+        model = "x"
+
+        def stream(self, *a, **k):
+            raise RuntimeError("kaboom")
+
+    from tests.test_agent import FakeRunner
+    api, sent = _chat_api(monkeypatch, [], FakeRunner())
+    api._provider_factory = lambda key, model: Boom()
+    api.chat_send("halo")
+    _wait_done(sent)
+    errors = [a for _, a in sent if a["type"] == "error"]
+    assert errors and "kaboom" in errors[0]["message"]
+    assert not api._busy.is_set()
+
+
+def test_chat_without_key_asks_for_key(home, monkeypatch):
+    from engilink import gui, secrets
+
+    monkeypatch.setattr(secrets, "get_key", lambda service="EngiLink": None)
+    api = gui.Api()
+    res = api.chat_send("halo")
+    assert res["ok"] is False and res["need_key"] is True
+
+
+def test_save_key_validates_before_storing(home, monkeypatch):
+    from engilink import gui, secrets
+
+    stored = {}
+    monkeypatch.setattr(secrets, "set_key", lambda k, service="EngiLink": stored.update(k=k))
+    monkeypatch.setattr(gui, "validate_key", lambda k: (False, "ditolak"))
+    api = gui.Api()
+    assert api.save_key("bukan-key")["ok"] is False
+    assert api.save_key("sk-ant-api03-abcdefghijklmnop")["message"] == "ditolak"
+    assert stored == {}
+    monkeypatch.setattr(gui, "validate_key", lambda k: (True, "ok"))
+    res = api.save_key("sk-ant-api03-abcdefghijklmnop")
+    assert res["ok"] and stored["k"].startswith("sk-ant-")
+
+
+def test_open_url_only_allows_known_names(monkeypatch):
+    from engilink import gui
+
+    opened = []
+    monkeypatch.setattr(gui.webbrowser, "open", opened.append)
+    api = gui.Api()
+    api.open_url("console_keys")
+    api.open_url("https://jahat.example.com")
+    api.open_url("../etc/passwd")
+    assert opened == [gui.URLS["console_keys"]]

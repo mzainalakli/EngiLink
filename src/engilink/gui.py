@@ -9,16 +9,60 @@ import sys
 import tempfile
 import threading
 import time
+import webbrowser
 from pathlib import Path
 
-from . import APP_NAME, __version__, settings, setup_claude, updater
+from . import APP_NAME, __version__, secrets, settings, setup_claude, updater
+from .agent import (DEFAULT_MODEL, MODELS, Agent, AnthropicProvider, friendly_error,
+                    validate_key)
 from .connectors.autocad import AutoCADConnector
 from .terminal import PtySession
+from .tools import ToolRunner
 
 WEBUI = Path(__file__).parent / "webui"
 INSTALL_URL = "https://claude.ai/install.ps1"
 INSTALL_PS = f"irm {INSTALL_URL} | iex"
 WEBVIEW2_URL = "https://developer.microsoft.com/microsoft-edge/webview2/"
+CONFIRM_TIMEOUT = 300
+# Hanya alamat ini yang bisa dibuka dari antarmuka (JS memilih lewat nama, bukan alamat).
+URLS = {
+    "console_keys": "https://console.anthropic.com/settings/keys",
+    "console_billing": "https://console.anthropic.com/settings/billing",
+    "claude_install": "https://claude.ai/install",
+    "git": "https://git-scm.com/download/win",
+    "webview2": WEBVIEW2_URL,
+    "project": "https://github.com/mzainalakli/EngiLink",
+}
+
+
+class _Emitter:
+    """Menggabungkan potongan teks kecil agar UI tidak dibanjiri panggilan JavaScript."""
+
+    def __init__(self, send, interval: float = 0.05) -> None:
+        self._send, self._interval = send, interval
+        self._buf: list[str] = []
+        self._last = 0.0
+        self._lock = threading.Lock()
+
+    def __call__(self, event: dict) -> None:
+        with self._lock:
+            if event["type"] == "text":
+                self._buf.append(event["delta"])
+                if time.monotonic() - self._last >= self._interval:
+                    self._flush()
+                return
+            self._flush()
+            self._send(event)
+
+    def _flush(self) -> None:
+        if self._buf:
+            self._send({"type": "text", "delta": "".join(self._buf)})
+            self._buf = []
+        self._last = time.monotonic()
+
+    def flush(self) -> None:
+        with self._lock:
+            self._flush()
 
 
 def _env() -> dict:
@@ -38,6 +82,14 @@ class Api:
         self._update = None
         self._settings = settings.load()
         self._mark = None  # dipakai selftest
+        # chat
+        self._agent: Agent | None = None
+        self._agent_key: str | None = None
+        self._tool_runner: ToolRunner | None = None
+        self._provider_factory = None  # bisa diganti untuk pengujian
+        self._busy = threading.Event()
+        self._stop = threading.Event()
+        self._confirms: dict[str, dict] = {}
 
     # ---------- util internal ----------
     def _js(self, func: str, *args) -> None:
@@ -69,17 +121,24 @@ class Api:
             self._js("__termExit", code if code is not None else "?")
 
     def _close(self) -> None:
+        self._stop.set()
         if self._session:
             self._session.close()
 
     # ---------- status ----------
     def get_state(self) -> dict:
+        key = secrets.get_key()
         return {
             "version": __version__,
             "folder": str(settings.work_folder(self._settings)),
             "claude_found": setup_claude.find_claude_cli() is not None,
             "git_found": shutil.which("git") is not None,
             "install_command": INSTALL_PS,
+            "has_key": bool(key),
+            "key_hint": secrets.hint(key),
+            "model": self._settings.get("model", DEFAULT_MODEL),
+            "models": [{"id": m, "label": label} for m, label in MODELS],
+            "mode": self._settings.get("mode", "chat"),
         }
 
     def ping(self) -> str:
@@ -133,6 +192,122 @@ class Api:
     def test_autocad(self) -> dict:
         ok, message = AutoCADConnector().status()
         return {"ok": ok, "message": message}
+
+    # ---------- chat ----------
+    def _runner(self) -> ToolRunner:
+        if self._tool_runner is None:
+            self._tool_runner = ToolRunner()
+        return self._tool_runner
+
+    def _get_agent(self) -> Agent | None:
+        key = secrets.get_key()
+        if not key:
+            return None
+        model = self._settings.get("model", DEFAULT_MODEL)
+        if self._agent is None or self._agent_key != key:
+            factory = self._provider_factory or AnthropicProvider
+            self._agent = Agent(factory(key, model), self._runner())
+            self._agent_key = key
+        self._agent.provider.model = model
+        return self._agent
+
+    def chat_send(self, text: str) -> dict:
+        text = (text or "").strip()
+        if not text:
+            return {"ok": False, "message": ""}
+        if self._busy.is_set():
+            return {"ok": False, "message": "Masih memproses permintaan sebelumnya."}
+        agent = self._get_agent()
+        if agent is None:
+            return {"ok": False, "need_key": True,
+                    "message": "Masukkan API key dulu di Pengaturan."}
+        self._busy.set()
+        self._stop.clear()
+        threading.Thread(target=self._chat_worker, args=(agent, text), daemon=True).start()
+        return {"ok": True}
+
+    def _chat_worker(self, agent: Agent, text: str) -> None:
+        emit = _Emitter(lambda ev: self._js("__chat", ev))
+        try:
+            agent.run_turn(text, emit, self._stop, self._confirm)
+        except Exception as exc:  # noqa: BLE001
+            agent.repair()
+            emit({"type": "error", "message": friendly_error(exc)})
+        finally:
+            emit.flush()
+            self._busy.clear()
+            self._js("__chat", {"type": "done"})
+
+    def _confirm(self, tid: str, name: str, args: dict) -> tuple[bool, bool]:
+        slot = {"event": threading.Event(), "allow": False, "always": False}
+        self._confirms[tid] = slot
+        self._js("__chat", {"type": "confirm", "id": tid, "name": name, "input": args})
+        deadline = time.monotonic() + CONFIRM_TIMEOUT
+        while not slot["event"].wait(0.25):
+            if self._stop.is_set() or time.monotonic() > deadline:
+                break
+        self._confirms.pop(tid, None)
+        return slot["allow"], slot["always"]
+
+    def chat_confirm(self, tid: str, allow: bool, always: bool = False) -> None:
+        slot = self._confirms.get(tid)
+        if slot:
+            slot["allow"], slot["always"] = bool(allow), bool(always)
+            slot["event"].set()
+
+    def chat_stop(self) -> None:
+        self._stop.set()
+
+    def chat_reset(self) -> dict:
+        if self._busy.is_set():
+            return {"ok": False, "message": "Tunggu sampai selesai atau klik Berhenti."}
+        if self._agent:
+            self._agent.reset()
+        return {"ok": True}
+
+    def undo(self) -> dict:
+        if self._busy.is_set():
+            return {"ok": False, "message": "Tunggu sampai selesai atau klik Berhenti."}
+        result = self._runner().call("run_command", {"command": "_.U"})
+        return {"ok": not result.is_error,
+                "message": "Perubahan terakhir diurungkan." if not result.is_error else result.text}
+
+    # ---------- API key & pengaturan ----------
+    def save_key(self, key: str) -> dict:
+        key = (key or "").strip()
+        if not secrets.looks_like_key(key):
+            return {"ok": False, "message": "Key tidak dikenali. API key Anthropic diawali “sk-ant-”."}
+        ok, message = validate_key(key)
+        if not ok:
+            return {"ok": False, "message": message}
+        try:
+            secrets.set_key(key)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "message": f"Tidak bisa menyimpan key dengan aman: {exc}"}
+        self._agent = None
+        return {"ok": True, "message": "API key valid dan tersimpan.", "key_hint": secrets.hint(key)}
+
+    def delete_key(self) -> dict:
+        secrets.delete_key()
+        self._agent = None
+        return {"ok": True}
+
+    def set_model(self, model: str) -> dict:
+        if model not in {m for m, _ in MODELS}:
+            return {"ok": False}
+        self._settings["model"] = model
+        settings.save(self._settings)
+        return {"ok": True}
+
+    def set_mode(self, mode: str) -> None:
+        if mode in ("chat", "term"):
+            self._settings["mode"] = mode
+            settings.save(self._settings)
+
+    def open_url(self, name: str) -> None:
+        url = URLS.get(name)
+        if url:
+            webbrowser.open(url)
 
     # ---------- pembaruan ----------
     def check_update(self) -> dict:
@@ -223,7 +398,17 @@ def selftest() -> int:
         log_path.write_text("\n".join(lines), encoding="utf-8")
         return 2
 
+    from .agent import ScriptedProvider, Turn
+
+    # Chat diuji dengan provider palsu; key palsu agar UI masuk ke tampilan chat.
+    os.environ["ANTHROPIC_API_KEY"] = "sk-ant-selftest-0000000000"
     api = Api()
+    api._provider_factory = lambda key, model: ScriptedProvider([
+        Turn([{"type": "text", "text": "Memeriksa versi. "},
+              {"type": "tool_use", "id": "t1", "name": "engilink_version", "input": {}}],
+             "tool_use", (10, 5)),
+        Turn([{"type": "text", "text": "selesai-fake"}], "end_turn", (12, 3)),
+    ])
     window = _create_window(api)
 
     def run() -> None:
@@ -265,6 +450,31 @@ def selftest() -> int:
             if "engilink-pty-ok" not in seen:
                 return log("keluaran PTY tidak sampai ke terminal. Isi terminal:\n" + seen)
             log("PTY -> Python -> xterm.js ok")
+
+            # penyimpanan key aman (Credential Manager)
+            secrets.set_key("sk-ant-selftest-roundtrip", service="EngiLink-selftest")
+            if secrets.get_key(service="EngiLink-selftest") != "sk-ant-selftest-roundtrip":
+                return log("keyring: key tidak terbaca kembali")
+            secrets.delete_key(service="EngiLink-selftest")
+            log("keyring ok")
+
+            # TLS ke server Claude dari dalam aplikasi (tanpa key: respons 401 pun membuktikan koneksi)
+            import httpx
+
+            resp = httpx.get("https://api.anthropic.com/v1/models", timeout=30)
+            log(f"TLS ke api.anthropic.com ok (HTTP {resp.status_code})")
+
+            # chat end-to-end lewat antarmuka: pesan -> agen -> tool nyata -> jawaban di layar
+            window.evaluate_js("sendMessage('halo selftest')")
+            text = ""
+            for _ in range(80):
+                text = window.evaluate_js("document.getElementById('messages').innerText") or ""
+                if "selesai-fake" in text:
+                    break
+                time.sleep(0.25)
+            if "selesai-fake" not in text or "Mengecek versi" not in text:
+                return log("chat end-to-end gagal. Isi pesan:\n" + text)
+            log("chat -> agen -> tool -> UI ok")
             result["code"] = 0
         except Exception as exc:  # noqa: BLE001
             log(f"pengecualian: {exc!r}")

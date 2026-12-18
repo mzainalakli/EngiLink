@@ -28,6 +28,8 @@ Invoke-Native python @(
     "--collect-all", "webview", "--collect-all", "winpty",
     "--collect-all", "pythonnet", "--collect-all", "clr_loader",
     "--hidden-import", "clr",
+    "--copy-metadata", "mcp", "--copy-metadata", "keyring",
+    "--hidden-import", "keyring.backends.Windows", "--collect-submodules", "win32ctypes",
     "--hidden-import", "pythoncom", "--hidden-import", "pywintypes",
     "--hidden-import", "win32com.client",
     "src/engilink/launch_gui.py"
