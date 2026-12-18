@@ -5,19 +5,27 @@ Menghubungkan Claude dengan perangkat lunak teknik. Konektor pertama: **AutoCAD*
 ## Untuk pengguna
 
 1. Unduh `EngiLink-Setup-X.Y.Z.exe` dari halaman [Releases](../../releases/latest) dan jalankan. Python tidak perlu dipasang.
-2. Buka EngiLink. Di dalam jendelanya ada terminal yang menjalankan **Claude Code**. Jika Claude Code belum terpasang, klik **Pasang Claude Code**: pemasang resmi dijalankan di terminal itu dan Anda bisa melihat semuanya. Lalu login dengan akun Claude Anda sendiri.
+2. Buka EngiLink. Di layar sambutan, ikuti 4 langkah singkat: buka Anthropic Console, isi saldo, buat **API key**, lalu tempel di kolom yang tersedia. Key diuji otomatis dan disimpan aman di Windows (Credential Manager). Biaya sesuai pemakaian dan ditagih langsung oleh Anthropic ke Anda.
 3. Buka AutoCAD (bukan LT) dengan satu gambar aktif. Titik hijau "AutoCAD" di bar atas menandakan sudah tersambung.
-4. Di terminal EngiLink, minta misalnya: "gambar persegi panjang 100x50".
+4. Di tab **Chat**, tulis permintaan dalam bahasa biasa, mis. "gambar persegi panjang 100x50 mm". Ada contoh perintah yang bisa diklik.
 
-Folder kerja Claude Code bisa diganti lewat tombol folder di bar atas. Tombol **Mulai ulang** memulai sesi baru. EngiLink memeriksa pembaruan sendiri dan memasangnya setelah Anda setuju.
+Di chat:
+- Claude menggambar langsung, lalu **memeriksa hasilnya sendiri** lewat pratinjau gambar dan memperbaikinya bila perlu.
+- Tombol **↶ Urungkan** membatalkan seluruh perubahan dari permintaan terakhir dalam satu klik.
+- Aksi yang lebih berisiko (menjalankan perintah AutoCAD bebas, menjalankan script, menyimpan) **meminta izin** dulu.
+- Model AI bisa diganti di **Pengaturan** (Sonnet, Opus, atau Haiku yang lebih hemat).
 
-Syarat: Windows 10/11, Microsoft Edge WebView2 Runtime (sudah ada di Windows 11 dan hampir semua Windows 10), dan Git for Windows (dibutuhkan Claude Code di Windows).
+Sudah punya langganan Claude? Tab **Claude Code** menjalankan Claude Code resmi di dalam jendela ini tanpa API key; Anda login dengan akun sendiri. Folder kerjanya bisa diganti lewat tombol folder.
 
-Alat EngiLink dipasang ke sesi lewat `claude --mcp-config`, jadi tidak mengubah pengaturan global Claude Code Anda.
+EngiLink memeriksa pembaruan sendiri dan memasangnya setelah Anda setuju.
+
+Syarat: Windows 10/11 dan Microsoft Edge WebView2 Runtime (sudah ada di Windows 11 dan hampir semua Windows 10). Tab Claude Code juga membutuhkan Git for Windows.
 
 ## Tool yang tersedia untuk Claude
 
-`draw_line`, `draw_circle`, `draw_rectangle`, `add_text`, `list_layers`, `create_layer`, `get_entities`, `save_document`, `run_command`, `run_script`, `autocad_status`, `engilink_version`.
+`draw_line`, `draw_circle`, `draw_rectangle`, `add_text`, `list_layers`, `create_layer`, `get_entities`, `get_drawing_preview`, `save_document`, `run_command`, `run_script`, `autocad_status`, `engilink_version`.
+
+Tool yang sama dipakai chat bawaan (dalam proses) dan server MCP `engilink-server.exe` (untuk Claude Code/Claude desktop).
 
 Pengaman: `run_command` menolak LISP, `SHELL`, `STARTAPP`, `NETLOAD`, dan perintah pemuat program lain, serta hanya menerima satu baris per panggilan. `run_script` hanya menjalankan file `.scr` yang ada. Tetap uji pada salinan gambar.
 
@@ -32,7 +40,7 @@ python -m engilink serve      # server MCP (stdio)
 
 Struktur: `src/engilink/` (inti), `src/engilink/webui/` (antarmuka: HTML/JS + xterm.js), `src/engilink/connectors/` (satu berkas per aplikasi; tambahkan di `connectors/__init__.py`), `packaging/` (build, installer Inno Setup, uji asap).
 
-Jendela memakai pywebview (WebView2) dengan xterm.js; Claude Code dijalankan di ConPTY lewat pywinpty. `python -m engilink` atau `EngiLink.exe --selftest` menguji jendela, xterm.js, jembatan JS↔Python, dan keluaran PTY end-to-end (dijalankan otomatis di CI).
+Jendela memakai pywebview (WebView2) dengan xterm.js; Claude Code dijalankan di ConPTY lewat pywinpty. `EngiLink.exe --selftest` menguji end-to-end di Windows (dijalankan otomatis di CI): jendela, xterm.js, jembatan JS↔Python, PTY, penyimpanan key, koneksi TLS ke Claude API, dan satu percakapan chat lengkap dengan provider palsu. Chat memakai `agent.py` (loop Claude API dengan streaming dan tool use), `tools.py` (menjalankan tool konektor dalam proses), dan `keystore.py` (Credential Manager).
 
 ## Merilis versi baru
 
