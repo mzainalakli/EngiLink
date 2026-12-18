@@ -175,7 +175,9 @@ def test_filter_models_per_provider():
 
 def test_key_prefix_checks_and_public_list():
     assert providers.looks_like_key("gemini", "AIza" + "b" * 30)
+    assert providers.looks_like_key("gemini", "AQ.Ab8" + "b" * 40)  # format key baru Google
     assert not providers.looks_like_key("gemini", "sk-ant-" + "b" * 30)
+    assert not providers.looks_like_key("gemini", "pendek")
     assert providers.looks_like_key("anthropic", "sk-ant-api03-" + "b" * 20)
     ids = [p["id"] for p in providers.public_list()]
     assert ids[0] == providers.DEFAULT_PROVIDER == "gemini" and "anthropic" in ids

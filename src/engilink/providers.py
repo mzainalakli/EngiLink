@@ -76,9 +76,16 @@ def get(provider_id: str) -> ProviderInfo:
 
 
 def looks_like_key(provider_id: str, key: str) -> bool:
+    """Cek kasar. Format key bisa berubah (Google punya format baru selain "AIza"),
+    jadi awalan tidak diwajibkan; yang ditolak hanya key yang jelas milik penyedia lain.
+    Keabsahan sebenarnya diuji lewat panggilan ke penyedia."""
     key = key.strip()
-    info = get(provider_id)
-    return len(key) >= 20 and " " not in key and key.startswith(info.key_prefix)
+    if len(key) < 20 or any(c.isspace() for c in key):
+        return False
+    for pid, other in PROVIDERS.items():
+        if pid != provider_id and key.startswith(other.key_prefix):
+            return False
+    return True
 
 
 def filter_models(provider_id: str, payload: dict) -> list[str]:
@@ -121,4 +128,4 @@ def public_list() -> list[dict]:
     """Bentuk yang dikirim ke antarmuka."""
     return [{"id": p.id, "label": p.label, "badge": p.badge, "free": p.free,
              "steps": list(p.steps), "key_url": p.key_url, "note": p.note,
-             "placeholder": p.key_prefix + "…"} for p in PROVIDERS.values()]
+             "placeholder": p.key_prefix + "…" if p.id != "gemini" else "AIza… atau AQ.…"} for p in PROVIDERS.values()]

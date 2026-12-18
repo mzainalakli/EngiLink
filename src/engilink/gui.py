@@ -318,7 +318,7 @@ class Api:
         key = (key or "").strip()
         info = providers.get(provider)
         if not providers.looks_like_key(provider, key):
-            return {"ok": False, "message": f"Key tidak dikenali. Key {info.label} biasanya diawali “{info.key_prefix}”."}
+            return {"ok": False, "message": f"Key ini tidak cocok untuk {info.label}. Pastikan Anda menyalin seluruh key dari penyedia yang dipilih."}
         ok, message = validate_key(key, provider)
         if not ok:
             return {"ok": False, "message": message}
