@@ -28,27 +28,24 @@
     <div id="onboard" class="onboard hidden">
       <div class="onboard-inner">
         <h1>Selamat datang di EngiLink</h1>
-        <p class="lead">Gambar di AutoCAD lewat percakapan biasa. Hubungkan dulu dengan AI-nya, cukup sekali.</p>
+        <p class="lead">Gambar di AutoCAD lewat percakapan biasa. Hubungkan dulu dengan AI-nya, cukup sekali. Ada pilihan yang gratis.</p>
 
         <div class="opt">
-          <h2>Pakai API key Anthropic <span class="tag">disarankan</span></h2>
-          <ol>
-            <li>Buka Anthropic Console dan masuk atau daftar. <button class="btn small" data-url="console_keys">Buka Console</button></li>
-            <li>Isi saldo di menu Billing. Biaya sesuai pemakaian. <button class="btn small" data-url="console_billing">Buka Billing</button></li>
-            <li>Buat API key baru dan salin.</li>
-            <li>Tempel di sini:</li>
-          </ol>
+          <h2>Pilih penyedia AI</h2>
+          <div id="provider-cards" class="cards"></div>
+          <ol id="provider-steps"></ol>
           <div class="row">
-            <input id="key-input" type="password" placeholder="sk-ant-…" autocomplete="off" spellcheck="false">
+            <input id="key-input" type="password" placeholder="Tempel API key" autocomplete="off" spellcheck="false">
             <button id="btn-key-save" class="btn primary">Simpan dan tes</button>
           </div>
           <p id="key-msg" class="muted"></p>
-          <p class="muted small-note">Key disimpan aman di Windows (Credential Manager) dan hanya dikirim ke Anthropic. Tagihan langsung ke akun Anda.</p>
+          <p id="provider-note" class="muted small-note"></p>
+          <p class="muted small-note">Key disimpan aman di Windows (Credential Manager) dan hanya dikirim ke penyedia yang Anda pilih.</p>
         </div>
 
         <div class="opt alt">
           <h2>Sudah punya langganan Claude?</h2>
-          <p class="muted">Pakai Claude Code di tab sebelah. Tidak perlu API key.</p>
+          <p class="muted">Pakai Claude Code di tab sebelah. Tidak perlu API key di EngiLink.</p>
           <button id="btn-to-term" class="btn">Buka tab Claude Code</button>
         </div>
       </div>
@@ -65,6 +62,7 @@
         <button id="btn-undo" class="link" title="Batalkan perubahan terakhir di AutoCAD">↶ Urungkan</button>
         <button id="btn-new" class="link">Percakapan baru</button>
         <span class="spacer"></span>
+        <span id="model-label" class="muted"></span>
         <span id="usage" class="muted"></span>
       </div>
     </div>
@@ -96,20 +94,23 @@
 <div id="settings" class="overlay hidden">
   <div class="card small settings-card">
     <h1>Pengaturan</h1>
-    <label>Model AI
+    <label>Penyedia AI
+      <select id="provider-select"></select>
+    </label>
+    <label>Model
       <select id="model-select"></select>
     </label>
-    <p class="muted small-note">Sonnet cocok untuk hampir semua gambar. Haiku lebih hemat; Opus untuk gambar rumit.</p>
+    <p id="model-msg" class="muted small-note"></p>
     <label>API key
       <div id="key-state" class="muted"></div>
     </label>
     <div class="row">
-      <input id="key-input2" type="password" placeholder="Tempel key baru (sk-ant-…)" autocomplete="off" spellcheck="false">
+      <input id="key-input2" type="password" placeholder="Tempel key baru" autocomplete="off" spellcheck="false">
       <button id="btn-key-save2" class="btn">Simpan</button>
     </div>
     <p id="key-msg2" class="muted"></p>
     <div class="row">
-      <button class="btn small" data-url="console_billing">Isi saldo</button>
+      <button class="btn small" id="btn-key-open">Buka halaman key</button>
       <button class="btn small" id="btn-key-del">Hapus key</button>
       <span class="spacer"></span>
       <button id="btn-settings-close" class="btn primary">Selesai</button>

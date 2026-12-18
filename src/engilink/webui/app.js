@@ -151,7 +151,8 @@ const TOOL_LABELS = {
   get_entities: "Membaca isi gambar", get_drawing_preview: "Memeriksa hasil (pratinjau)",
   save_document: "Menyimpan gambar", run_command: "Menjalankan perintah AutoCAD",
   run_script: "Menjalankan script", autocad_status: "Mengecek koneksi AutoCAD",
-  engilink_version: "Mengecek versi EngiLink",
+  engilink_version: "Mengecek versi EngiLink", draw_polyline: "Menggambar polyline",
+  draw_arc: "Menggambar busur", add_dimension: "Menambah dimensi",
 };
 const EXAMPLES = [
   "Gambar persegi panjang 100x50 mm",
@@ -263,8 +264,18 @@ function addConfirm(ev) {
   scrollDown();
 }
 
+let statusEl = null;
+function clearStatus() { if (statusEl) { statusEl.remove(); statusEl = null; } }
+function showStatus(text) {
+  if (!statusEl) { statusEl = el("div", "status"); $("messages").appendChild(statusEl); }
+  statusEl.textContent = text;
+  scrollDown();
+}
+
 window.__chat = (ev) => {
+  if (ev.type !== "status") clearStatus();
   switch (ev.type) {
+    case "status": showStatus(ev.text); break;
     case "text": appendAi(ev.delta); break;
     case "tool_start": addTool(ev); break;
     case "tool_result": finishTool(ev); break;
@@ -300,6 +311,8 @@ function showChatOrOnboard() {
   const hasKey = state.has_key;
   $("onboard").classList.toggle("hidden", hasKey);
   $("chat").classList.toggle("hidden", !hasKey);
+  setModelLabel();
+  if (!hasKey) renderOnboard();
   if (hasKey) {
     if (!$("messages").children.length) {
       addAiText("Halo! Saya bisa menggambar di AutoCAD untuk Anda. Buka AutoCAD dengan satu " +
@@ -349,53 +362,112 @@ $("btn-new").onclick = async () => {
 };
 
 // =====================================================================
-// Kunci API & pengaturan
+// Penyedia AI, kunci API & pengaturan
 // =====================================================================
-async function saveKey(inputId, msgId, btn) {
+let selectedProvider = null;
+
+function renderOnboard() {
+  selectedProvider = selectedProvider || state.provider;
+  const cards = $("provider-cards");
+  cards.innerHTML = "";
+  state.providers.forEach((p) => {
+    const b = el("button", "pcard" + (p.id === selectedProvider ? " sel" : "") + (p.free ? "" : " paid"));
+    b.appendChild(el("b", "", p.label));
+    b.appendChild(el("span", "", p.badge));
+    b.onclick = () => { selectedProvider = p.id; renderOnboard(); };
+    cards.appendChild(b);
+  });
+  const p = state.providers.find((x) => x.id === selectedProvider);
+  const ol = $("provider-steps");
+  ol.innerHTML = "";
+  p.steps.forEach((t, i) => {
+    const li = el("li", "", t);
+    if (i === 0) {
+      const open = el("button", "btn small", "Buka halaman");
+      open.onclick = () => api.open_url(p.key_url);
+      li.appendChild(open);
+    }
+    ol.appendChild(li);
+  });
+  $("key-input").placeholder = "Tempel API key (" + p.placeholder + ")";
+  $("provider-note").textContent = p.note;
+  $("key-msg").textContent = "";
+}
+
+async function saveKey(provider, inputId, msgId, btn) {
   const value = $(inputId).value;
   const msg = $(msgId);
   btn.disabled = true;
   msg.className = "muted";
   msg.textContent = "Menguji key…";
-  const r = await api.save_key(value);
+  const r = await api.save_key(provider, value);
   btn.disabled = false;
   msg.className = r.ok ? "" : "warn";
   msg.textContent = r.message;
   if (r.ok) {
     $(inputId).value = "";
     await refreshState();
-    fillSettings();
+    await fillSettings();
     showChatOrOnboard();
   }
 }
-$("btn-key-save").onclick = (e) => saveKey("key-input", "key-msg", e.currentTarget);
-$("btn-key-save2").onclick = (e) => saveKey("key-input2", "key-msg2", e.currentTarget);
+$("btn-key-save").onclick = (e) => saveKey(selectedProvider || state.provider, "key-input", "key-msg", e.currentTarget);
+$("btn-key-save2").onclick = (e) => saveKey(state.provider, "key-input2", "key-msg2", e.currentTarget);
 $("key-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("btn-key-save").click(); });
 
-function fillSettings() {
+function setModelLabel() {
+  $("model-label").textContent = state.has_key ? state.provider_label + (state.model ? " · " + state.model : "") : "";
+}
+
+async function loadModels() {
   const sel = $("model-select");
+  const msg = $("model-msg");
   sel.innerHTML = "";
-  state.models.forEach((m) => {
-    const o = el("option", "", m.label);
-    o.value = m.id;
-    sel.appendChild(o);
+  if (!state.has_key) { msg.textContent = "Masukkan API key untuk penyedia ini agar daftar model muncul."; return; }
+  msg.textContent = "Memuat daftar model…";
+  const r = await api.list_models();
+  if (!r.ok) { msg.textContent = r.message; return; }
+  r.models.forEach((m) => { const o = el("option", "", m.label); o.value = m.id; sel.appendChild(o); });
+  if (r.current) sel.value = r.current;
+  msg.textContent = state.providers.find((p) => p.id === state.provider).note;
+}
+
+async function fillSettings() {
+  const ps = $("provider-select");
+  ps.innerHTML = "";
+  state.providers.forEach((p) => {
+    const o = el("option", "", p.label + " (" + p.badge + ")");
+    o.value = p.id;
+    ps.appendChild(o);
   });
-  sel.value = state.model;
-  $("key-state").textContent = state.has_key ? "Tersimpan: " + state.key_hint : "Belum ada key";
+  ps.value = state.provider;
+  $("key-state").textContent = state.has_key ? "Tersimpan: " + state.key_hint : "Belum ada key untuk penyedia ini";
+  setModelLabel();
+  await loadModels();
 }
 $("btn-settings").onclick = async () => {
   await refreshState();
-  fillSettings();
   $("key-msg2").textContent = "";
   $("settings").classList.remove("hidden");
+  await fillSettings();
 };
-$("btn-settings-close").onclick = () => $("settings").classList.add("hidden");
-$("model-select").onchange = async (e) => { await api.set_model(e.target.value); await refreshState(); };
-$("btn-key-del").onclick = async () => {
-  await api.delete_key();
+$("btn-settings-close").onclick = async () => {
+  $("settings").classList.add("hidden");
   await refreshState();
-  fillSettings();
+  setModelLabel();
   showChatOrOnboard();
+};
+$("provider-select").onchange = async (e) => {
+  await api.set_provider(e.target.value);
+  await refreshState();
+  await fillSettings();
+};
+$("model-select").onchange = async (e) => { await api.set_model(e.target.value); await refreshState(); setModelLabel(); };
+$("btn-key-open").onclick = () => api.open_url(state.providers.find((p) => p.id === state.provider).key_url);
+$("btn-key-del").onclick = async () => {
+  await api.delete_key(state.provider);
+  await refreshState();
+  await fillSettings();
 };
 
 // =====================================================================

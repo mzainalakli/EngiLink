@@ -134,9 +134,12 @@ def test_friendly_errors():
 
 # ---------- key ----------
 def test_key_helpers():
-    assert keystore.looks_like_key("sk-ant-api03-abcdefghijklmnop")
-    assert not keystore.looks_like_key("abc") and not keystore.looks_like_key("sk-ant- spasi di dalam ya")
-    assert keystore.hint("sk-ant-api03-abcdefghijkl1234") == "sk-ant-…1234"
+    from engilink import providers
+
+    assert providers.looks_like_key("anthropic", "sk-ant-api03-abcdefghijklmnop")
+    assert not providers.looks_like_key("anthropic", "abc")
+    assert not providers.looks_like_key("anthropic", "sk-ant- spasi di dalam ya")
+    assert keystore.hint("sk-ant-api03-abcdefghijkl1234") == "sk-ant…1234"
 
 
 # ---------- ToolRunner dengan server asli ----------
@@ -193,3 +196,39 @@ def test_preview_tool_returns_image_through_runner(monkeypatch):
     monkeypatch.setattr(autocad.AutoCADConnector, "_doc", classmethod(lambda cls: Doc()))
     res = ToolRunner().call("get_drawing_preview", {})
     assert not res.is_error and res.image_b64 and "2 entitas" in res.text and "1 objek lain" in res.text
+
+
+# ---------- tool tingkat tinggi ----------
+def test_high_level_tools_call_com_correctly(monkeypatch):
+    import math
+    calls = []
+
+    class Poly:
+        Closed = False
+
+    class MS:
+        def AddLightWeightPolyline(self, coords):
+            calls.append(("poly", tuple(coords.value if hasattr(coords, "value") else coords)))
+            return Poly()
+
+        def AddArc(self, c, r, a0, a1):
+            calls.append(("arc", r, round(a0, 4), round(a1, 4)))
+
+        def AddDimAligned(self, p1, p2, t):
+            calls.append(("dim",))
+
+    class Doc:
+        ModelSpace = MS()
+
+    # pythoncom tidak ada di Linux: ganti pembungkus titik dan larik dengan tuple biasa
+    monkeypatch.setattr(autocad.AutoCADConnector, "_doc", classmethod(lambda cls: Doc()))
+    monkeypatch.setattr(autocad.AutoCADConnector, "_pt", staticmethod(lambda x, y, z=0.0: (x, y, z)))
+    monkeypatch.setattr(autocad.AutoCADConnector, "_flat", staticmethod(lambda v: tuple(v)))
+    runner = ToolRunner()
+    r = runner.call("draw_polyline", {"points": [[0, 0], [10, 0], [10, 5]], "closed": True})
+    assert not r.is_error and "3 titik" in r.text and calls[0] == ("poly", (0.0, 0.0, 10.0, 0.0, 10.0, 5.0))
+    assert runner.call("draw_polyline", {"points": [[0, 0]]}).is_error
+    assert not runner.call("draw_arc", {"cx": 0, "cy": 0, "radius": 5,
+                                        "start_angle_deg": 0, "end_angle_deg": 90}).is_error
+    assert calls[1] == ("arc", 5, 0.0, round(math.pi / 2, 4))
+    assert "10.0" in runner.call("add_dimension", {"x1": 0, "y1": 0, "x2": 10, "y2": 0}).text

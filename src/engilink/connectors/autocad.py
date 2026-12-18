@@ -1,6 +1,7 @@
 """Konektor AutoCAD lewat COM (Windows, AutoCAD penuh; LT tidak didukung)."""
 from __future__ import annotations
 
+import math
 import os
 import re
 import threading
@@ -156,6 +157,36 @@ class AutoCADConnector:
             poly = doc().ModelSpace.AddLightWeightPolyline(self._flat(coords))
             poly.Closed = True
             return "Persegi panjang dibuat"
+
+        @mcp.tool()
+        def draw_polyline(points: list[list[float]], closed: bool = False) -> str:
+            """Gambar polyline dari daftar titik [[x, y], [x, y], ...]. closed=true untuk bentuk tertutup.
+
+            Cara terbaik menggambar badan, profil, atau denah dengan banyak sisi dalam satu langkah."""
+            if len(points) < 2 or any(len(p) != 2 for p in points):
+                raise ValueError("Butuh minimal 2 titik, masing-masing berisi [x, y].")
+            coords = [float(c) for p in points for c in p]
+            poly = doc().ModelSpace.AddLightWeightPolyline(self._flat(coords))
+            poly.Closed = bool(closed)
+            return f"Polyline dibuat ({len(points)} titik{', tertutup' if closed else ''})"
+
+        @mcp.tool()
+        def draw_arc(cx: float, cy: float, radius: float,
+                     start_angle_deg: float, end_angle_deg: float) -> str:
+            """Gambar busur berlawanan arah jarum jam dari sudut awal ke sudut akhir (derajat, 0 = kanan)."""
+            doc().ModelSpace.AddArc(pt(cx, cy), radius,
+                                    math.radians(start_angle_deg), math.radians(end_angle_deg))
+            return "Busur dibuat"
+
+        @mcp.tool()
+        def add_dimension(x1: float, y1: float, x2: float, y2: float, offset: float = 10.0) -> str:
+            """Tambahkan dimensi (ukuran) antara dua titik; offset = jarak garis dimensi dari objek."""
+            dx, dy = x2 - x1, y2 - y1
+            length = math.hypot(dx, dy) or 1.0
+            nx, ny = -dy / length, dx / length
+            text = pt((x1 + x2) / 2 + nx * offset, (y1 + y2) / 2 + ny * offset)
+            doc().ModelSpace.AddDimAligned(pt(x1, y1), pt(x2, y2), text)
+            return f"Dimensi dibuat (panjang {length:.1f})"
 
         @mcp.tool()
         def add_text(x: float, y: float, text: str, height: float = 2.5) -> str:

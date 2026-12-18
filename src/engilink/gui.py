@@ -12,8 +12,8 @@ import time
 import webbrowser
 from pathlib import Path
 
-from . import APP_NAME, __version__, keystore, settings, setup_claude, updater
-from .agent import (DEFAULT_MODEL, MODELS, Agent, AnthropicProvider, friendly_error,
+from . import APP_NAME, __version__, keystore, providers, settings, setup_claude, updater
+from .agent import (DEFAULT_MODEL, MODELS, Agent, friendly_error, list_models, make_provider,
                     validate_key)
 from .connectors.autocad import AutoCADConnector
 from .terminal import PtySession
@@ -27,6 +27,9 @@ CONFIRM_TIMEOUT = 300
 # Hanya alamat ini yang bisa dibuka dari antarmuka (JS memilih lewat nama, bukan alamat).
 URLS = {
     "console_keys": "https://console.anthropic.com/settings/keys",
+    "console_gemini": "https://aistudio.google.com/apikey",
+    "console_groq": "https://console.groq.com/keys",
+    "console_openrouter": "https://openrouter.ai/keys",
     "console_billing": "https://console.anthropic.com/settings/billing",
     "claude_install": "https://claude.ai/install",
     "git": "https://git-scm.com/download/win",
@@ -126,8 +129,20 @@ class Api:
             self._session.close()
 
     # ---------- status ----------
+    def _provider_id(self) -> str:
+        pid = self._settings.get("provider", providers.DEFAULT_PROVIDER)
+        return pid if pid in providers.PROVIDERS else providers.DEFAULT_PROVIDER
+
+    def _model_for(self, pid: str) -> str | None:
+        chosen = (self._settings.get("models") or {}).get(pid)
+        if not chosen and pid == "anthropic":
+            chosen = self._settings.get("model") or DEFAULT_MODEL  # pengaturan lama
+        return chosen
+
     def get_state(self) -> dict:
-        key = keystore.get_key()
+        pid = self._provider_id()
+        key = keystore.get_key(pid)
+        info = providers.get(pid)
         return {
             "version": __version__,
             "folder": str(settings.work_folder(self._settings)),
@@ -136,8 +151,10 @@ class Api:
             "install_command": INSTALL_PS,
             "has_key": bool(key),
             "key_hint": keystore.hint(key),
-            "model": self._settings.get("model", DEFAULT_MODEL),
-            "models": [{"id": m, "label": label} for m, label in MODELS],
+            "provider": pid,
+            "provider_label": info.label,
+            "providers": providers.public_list(),
+            "model": self._model_for(pid) or "",
             "mode": self._settings.get("mode", "chat"),
         }
 
@@ -199,15 +216,33 @@ class Api:
             self._tool_runner = ToolRunner()
         return self._tool_runner
 
+    def _resolve_model(self, pid: str, key: str) -> str:
+        """Model terpilih; bila belum ada, ambil yang terbaik dari daftar penyedia."""
+        model = self._model_for(pid)
+        if model:
+            return model
+        if self._provider_factory:
+            return "test-model"
+        found = list_models(pid, key)
+        if not found:
+            raise RuntimeError("Tidak ada model yang tersedia untuk key ini.")
+        self._settings.setdefault("models", {})[pid] = found[0]
+        settings.save(self._settings)
+        return found[0]
+
     def _get_agent(self) -> Agent | None:
-        key = keystore.get_key()
+        pid = self._provider_id()
+        key = keystore.get_key(pid)
         if not key:
             return None
-        model = self._settings.get("model", DEFAULT_MODEL)
-        if self._agent is None or self._agent_key != key:
-            factory = self._provider_factory or AnthropicProvider
+        model = self._resolve_model(pid, key)
+        signature = (pid, key)
+        factory = self._provider_factory or (lambda k, m: make_provider(pid, k, m))
+        if self._agent is None:
             self._agent = Agent(factory(key, model), self._runner())
-            self._agent_key = key
+        elif self._agent_key != signature:
+            self._agent.provider = factory(key, model)  # riwayat netral: tetap dibawa
+        self._agent_key = signature
         self._agent.provider.model = model
         return self._agent
 
@@ -217,7 +252,10 @@ class Api:
             return {"ok": False, "message": ""}
         if self._busy.is_set():
             return {"ok": False, "message": "Masih memproses permintaan sebelumnya."}
-        agent = self._get_agent()
+        try:
+            agent = self._get_agent()
+        except Exception as exc:  # noqa: BLE001 - mis. gagal mengambil daftar model
+            return {"ok": False, "message": friendly_error(exc, providers.get(self._provider_id()))}
         if agent is None:
             return {"ok": False, "need_key": True,
                     "message": "Masukkan API key dulu di Pengaturan."}
@@ -232,7 +270,8 @@ class Api:
             agent.run_turn(text, emit, self._stop, self._confirm)
         except Exception as exc:  # noqa: BLE001
             agent.repair()
-            emit({"type": "error", "message": friendly_error(exc)})
+            emit({"type": "error",
+                  "message": friendly_error(exc, providers.get(self._provider_id()))})
         finally:
             emit.flush()
             self._busy.clear()
@@ -273,29 +312,55 @@ class Api:
                 "message": "Perubahan terakhir diurungkan." if not result.is_error else result.text}
 
     # ---------- API key & pengaturan ----------
-    def save_key(self, key: str) -> dict:
+    def save_key(self, provider: str, key: str) -> dict:
+        if provider not in providers.PROVIDERS:
+            return {"ok": False, "message": "Penyedia tidak dikenal."}
         key = (key or "").strip()
-        if not keystore.looks_like_key(key):
-            return {"ok": False, "message": "Key tidak dikenali. API key Anthropic diawali “sk-ant-”."}
-        ok, message = validate_key(key)
+        info = providers.get(provider)
+        if not providers.looks_like_key(provider, key):
+            return {"ok": False, "message": f"Key tidak dikenali. Key {info.label} biasanya diawali “{info.key_prefix}”."}
+        ok, message = validate_key(key, provider)
         if not ok:
             return {"ok": False, "message": message}
         try:
-            keystore.set_key(key)
+            keystore.set_key(key, provider)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "message": f"Tidak bisa menyimpan key dengan aman: {exc}"}
-        self._agent = None
+        self._settings["provider"] = provider
+        settings.save(self._settings)
         return {"ok": True, "message": "API key valid dan tersimpan.", "key_hint": keystore.hint(key)}
 
-    def delete_key(self) -> dict:
-        keystore.delete_key()
-        self._agent = None
+    def delete_key(self, provider: str | None = None) -> dict:
+        keystore.delete_key(provider or self._provider_id())
         return {"ok": True}
 
-    def set_model(self, model: str) -> dict:
-        if model not in {m for m, _ in MODELS}:
+    def set_provider(self, provider: str) -> dict:
+        if provider not in providers.PROVIDERS:
             return {"ok": False}
-        self._settings["model"] = model
+        self._settings["provider"] = provider
+        settings.save(self._settings)
+        return {"ok": True}
+
+    def list_models(self) -> dict:
+        pid = self._provider_id()
+        key = keystore.get_key(pid)
+        if not key:
+            return {"ok": False, "models": [], "current": "", "message": "Masukkan API key dulu."}
+        try:
+            ids = list_models(pid, key)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "models": [], "current": self._model_for(pid) or "",
+                    "message": friendly_error(exc, providers.get(pid))}
+        labels = dict(MODELS)
+        current = self._model_for(pid) or (ids[0] if ids else "")
+        return {"ok": True, "current": current,
+                "models": [{"id": m, "label": labels.get(m, m)} for m in ids]}
+
+    def set_model(self, model: str) -> dict:
+        model = (model or "").strip()
+        if not model or len(model) > 200:
+            return {"ok": False}
+        self._settings.setdefault("models", {})[self._provider_id()] = model
         settings.save(self._settings)
         return {"ok": True}
 
@@ -403,6 +468,7 @@ def selftest() -> int:
     # Chat diuji dengan provider palsu; key palsu agar UI masuk ke tampilan chat.
     os.environ["ANTHROPIC_API_KEY"] = "sk-ant-selftest-0000000000"
     api = Api()
+    api._settings["provider"] = "anthropic"
     api._provider_factory = lambda key, model: ScriptedProvider([
         Turn([{"type": "text", "text": "Memeriksa versi. "},
               {"type": "tool_use", "id": "t1", "name": "engilink_version", "input": {}}],

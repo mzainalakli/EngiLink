@@ -5,7 +5,7 @@ Menghubungkan Claude dengan perangkat lunak teknik. Konektor pertama: **AutoCAD*
 ## Untuk pengguna
 
 1. Unduh `EngiLink-Setup-X.Y.Z.exe` dari halaman [Releases](../../releases/latest) dan jalankan. Python tidak perlu dipasang.
-2. Buka EngiLink. Di layar sambutan, ikuti 4 langkah singkat: buka Anthropic Console, isi saldo, buat **API key**, lalu tempel di kolom yang tersedia. Key diuji otomatis dan disimpan aman di Windows (Credential Manager). Biaya sesuai pemakaian dan ditagih langsung oleh Anthropic ke Anda.
+2. Buka EngiLink dan pilih penyedia AI. **Google Gemini** dan **Groq** punya jatah gratis (cukup akun, tanpa kartu), **OpenRouter** menyediakan model gratis, dan **Anthropic Claude** berbayar dengan kualitas terbaik. Layar sambutan memandu cara membuat API key untuk tiap penyedia; key diuji otomatis dan disimpan aman di Windows (Credential Manager). Jatah gratis dibatasi penyedia dan syaratnya bisa berubah; saat kuota habis EngiLink menunggu atau memberi tahu Anda. Model gratis lebih lemah, jadi hasil gambar rumit bisa kurang rapi.
 3. Buka AutoCAD (bukan LT) dengan satu gambar aktif. Titik hijau "AutoCAD" di bar atas menandakan sudah tersambung.
 4. Di tab **Chat**, tulis permintaan dalam bahasa biasa, mis. "gambar persegi panjang 100x50 mm". Ada contoh perintah yang bisa diklik.
 

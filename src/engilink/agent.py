@@ -28,7 +28,8 @@ Cara kerja:
 - Kelompokkan gambar ke layer bernama jelas (OUTLINE, DIM, TEKS, dst.) sebelum menggambar.
 - Setelah menggambar, panggil get_drawing_preview untuk memeriksa hasilnya dengan matamu sendiri, dan perbaiki bila ada yang salah.
 - Jika ukuran penting tidak disebut, pakai ukuran standar yang wajar dan katakan asumsinya, atau tanya satu pertanyaan singkat bila sangat menentukan.
-- Pakai tool gambar khusus (draw_*, add_text, create_layer) lebih dulu. run_command hanya bila tool khusus tidak cukup; ia meminta izin pengguna.
+- Pakai tool gambar khusus (draw_*, add_text, add_dimension, create_layer) lebih dulu. Untuk bentuk dengan banyak sisi, pakai SATU panggilan draw_polyline dengan daftar titik, bukan banyak draw_line. run_command hanya bila tool khusus tidak cukup; ia meminta izin pengguna.
+- Isi parameter tool persis sesuai namanya dan hanya dengan angka bila tipenya angka. Jika tool mengembalikan error, baca pesannya, perbaiki parameter, lalu coba lagi. Kerjakan satu langkah pada satu waktu.
 - Jawab dalam bahasa yang dipakai pengguna, ringkas dan tanpa jargon. Jelaskan apa yang sudah dibuat dalam satu atau dua kalimat."""
 
 
@@ -49,7 +50,7 @@ class AnthropicProvider:
         self._client = anthropic.Anthropic(api_key=api_key, timeout=120.0, max_retries=3)
 
     def stream(self, messages, tools, system, on_text: Callable[[str], None],
-               should_stop: Callable[[], bool]) -> Turn:
+               should_stop: Callable[[], bool], on_status: Callable[[str], None] | None = None) -> Turn:
         tool_defs = copy.deepcopy(tools)
         if tool_defs:
             tool_defs[-1]["cache_control"] = {"type": "ephemeral"}
@@ -78,19 +79,55 @@ class AnthropicProvider:
         return Turn(content, final.stop_reason or "end_turn", usage)
 
 
-def validate_key(api_key: str) -> tuple[bool, str]:
+def validate_key(api_key: str, provider_id: str = "anthropic") -> tuple[bool, str]:
     """Uji key dengan satu permintaan ringan. Mengembalikan (ok, pesan)."""
-    try:
-        import anthropic
+    from . import providers
 
-        anthropic.Anthropic(api_key=api_key, timeout=30.0, max_retries=1).models.list(limit=1)
+    info = providers.get(provider_id)
+    try:
+        if info.kind == "anthropic":
+            import anthropic
+
+            anthropic.Anthropic(api_key=api_key, timeout=30.0, max_retries=1).models.list(limit=1)
+        else:
+            from .llm_openai import OpenAICompatProvider
+
+            OpenAICompatProvider(info, api_key, "").list_models()
         return True, "API key valid."
     except Exception as exc:  # noqa: BLE001
-        return False, friendly_error(exc)
+        return False, friendly_error(exc, info)
 
 
-def friendly_error(exc: Exception) -> str:
+def list_models(provider_id: str, api_key: str) -> list[str]:
+    """Daftar id model yang layak dipakai untuk penyedia ini."""
+    from . import providers
+
+    info = providers.get(provider_id)
+    if info.kind == "anthropic":
+        return [m for m, _ in MODELS]
+    from .llm_openai import OpenAICompatProvider
+
+    return providers.filter_models(provider_id, OpenAICompatProvider(info, api_key, "").list_models())
+
+
+def make_provider(provider_id: str, api_key: str, model: str):
+    from . import providers
+
+    info = providers.get(provider_id)
+    if info.kind == "anthropic":
+        return AnthropicProvider(api_key, model or DEFAULT_MODEL)
+    from .llm_openai import OpenAICompatProvider
+
+    return OpenAICompatProvider(info, api_key, model)
+
+
+def friendly_error(exc: Exception, provider=None) -> str:
     """Pesan yang bisa dipahami pengguna awam, dengan langkah perbaikan."""
+    from .llm_openai import friendly_provider_error
+
+    generic = friendly_provider_error(exc, provider)
+    if generic:
+        return generic
     try:
         import anthropic
     except Exception:  # noqa: BLE001
@@ -127,7 +164,7 @@ class ScriptedProvider:
         self._turns = list(turns)
         self.requests: list[list[dict]] = []
 
-    def stream(self, messages, tools, system, on_text, should_stop) -> Turn:
+    def stream(self, messages, tools, system, on_text, should_stop, on_status=None) -> Turn:
         self.requests.append(copy.deepcopy(messages))
         turn = self._turns.pop(0)
         for block in turn.content:
@@ -191,7 +228,8 @@ class Agent:
                 turn = self.provider.stream(
                     self.messages, self._tools, self.system,
                     on_text=lambda d: emit({"type": "text", "delta": d}),
-                    should_stop=stop.is_set)
+                    should_stop=stop.is_set,
+                    on_status=lambda t: emit({"type": "status", "text": t}))
                 if turn.content:
                     self.messages.append({"role": "assistant", "content": turn.content})
                 emit({"type": "usage", "input": turn.usage[0], "output": turn.usage[1]})

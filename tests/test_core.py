@@ -135,7 +135,8 @@ def test_server_registers_tools():
     names = {t.name for t in tools}
     assert {"draw_line", "draw_circle", "draw_rectangle", "add_text", "list_layers",
             "create_layer", "get_entities", "save_document", "run_command",
-            "run_script", "autocad_status", "engilink_version"} <= names
+            "run_script", "autocad_status", "engilink_version", "draw_polyline", "draw_arc",
+            "add_dimension", "get_drawing_preview"} <= names
 
 
 # ---------- run_script tidak boleh memunculkan dialog ----------

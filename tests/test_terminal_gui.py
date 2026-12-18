@@ -140,7 +140,8 @@ def test_public_api_surface_is_only_intended_methods():
     assert public == {"get_state", "ping", "selftest_mark", "start_terminal", "write", "resize",
                       "choose_folder", "test_autocad", "check_update", "check_update_quiet",
                       "install_update", "chat_send", "chat_stop", "chat_confirm", "chat_reset",
-                      "undo", "save_key", "delete_key", "set_model", "set_mode", "open_url"}
+                      "undo", "save_key", "delete_key", "set_model", "set_mode", "open_url",
+                      "set_provider", "list_models"}
 
 
 # ---------- chat lewat Api ----------
@@ -153,7 +154,7 @@ def _chat_api(monkeypatch, turns, runner=None):
     api._js = lambda func, *a: sent.append((func, a[0] if a else None))
     api._provider_factory = lambda key, model: ScriptedProvider(turns)
     api._tool_runner = runner
-    monkeypatch.setattr(keystore, "get_key", lambda service="EngiLink": "sk-ant-test-key-0000000000")
+    monkeypatch.setattr(keystore, "get_key", lambda provider="anthropic", service="EngiLink": "sk-ant-test-key-0000000000")
     return api, sent
 
 
@@ -223,7 +224,7 @@ def test_chat_error_is_friendly_and_history_repaired(home, monkeypatch):
 def test_chat_without_key_asks_for_key(home, monkeypatch):
     from engilink import gui, keystore
 
-    monkeypatch.setattr(keystore, "get_key", lambda service="EngiLink": None)
+    monkeypatch.setattr(keystore, "get_key", lambda provider="anthropic", service="EngiLink": None)
     api = gui.Api()
     res = api.chat_send("halo")
     assert res["ok"] is False and res["need_key"] is True
@@ -233,15 +234,67 @@ def test_save_key_validates_before_storing(home, monkeypatch):
     from engilink import gui, keystore
 
     stored = {}
-    monkeypatch.setattr(keystore, "set_key", lambda k, service="EngiLink": stored.update(k=k))
-    monkeypatch.setattr(gui, "validate_key", lambda k: (False, "ditolak"))
+    monkeypatch.setattr(keystore, "set_key",
+                        lambda k, provider="anthropic", service="EngiLink": stored.update(k=k, p=provider))
+    monkeypatch.setattr(gui, "validate_key", lambda k, p="anthropic": (False, "ditolak"))
     api = gui.Api()
-    assert api.save_key("bukan-key")["ok"] is False
-    assert api.save_key("sk-ant-api03-abcdefghijklmnop")["message"] == "ditolak"
+    assert api.save_key("gemini", "bukan-key")["ok"] is False
+    assert api.save_key("tidak-ada", "AIza" + "x" * 30)["ok"] is False
+    assert api.save_key("gemini", "AIza" + "x" * 30)["message"] == "ditolak"
     assert stored == {}
-    monkeypatch.setattr(gui, "validate_key", lambda k: (True, "ok"))
-    res = api.save_key("sk-ant-api03-abcdefghijklmnop")
-    assert res["ok"] and stored["k"].startswith("sk-ant-")
+    monkeypatch.setattr(gui, "validate_key", lambda k, p="anthropic": (True, "ok"))
+    res = api.save_key("gemini", "AIza" + "x" * 30)
+    assert res["ok"] and stored["p"] == "gemini" and stored["k"].startswith("AIza")
+    assert api.get_state()["provider"] == "gemini"
+
+
+def test_provider_and_model_selection_persist_per_provider(home, monkeypatch):
+    from engilink import gui, keystore
+
+    monkeypatch.setattr(keystore, "get_key", lambda provider="anthropic", service="EngiLink": "K" * 30)
+    api = gui.Api()
+    assert api.set_provider("groq")["ok"] and not api.set_provider("nope")["ok"]
+    api.set_model("llama-3.3-70b-versatile")
+    api.set_provider("gemini")
+    api.set_model("gemini-2.0-flash")
+    state = gui.Api().get_state()  # dimuat ulang dari disk
+    assert state["provider"] == "gemini" and state["model"] == "gemini-2.0-flash"
+    assert [p["id"] for p in state["providers"]][0] == "gemini"
+    api.set_provider("groq")
+    assert gui.Api().get_state()["model"] == "llama-3.3-70b-versatile"
+
+
+def test_model_list_is_fetched_and_first_choice_is_remembered(home, monkeypatch):
+    from engilink import gui, keystore
+    from engilink.agent import ScriptedProvider
+
+    monkeypatch.setattr(keystore, "get_key", lambda provider="anthropic", service="EngiLink": "K" * 30)
+    monkeypatch.setattr(gui, "list_models", lambda pid, key: ["gemini-2.5-flash", "gemini-2.0-flash"])
+    monkeypatch.setattr(gui, "make_provider", lambda pid, key, model: ScriptedProvider([]))
+    api = gui.Api()
+    res = api.list_models()
+    assert res["ok"] and res["current"] == "gemini-2.5-flash" and len(res["models"]) == 2
+    api._runner = lambda: object()
+    api._get_agent()
+    assert api.get_state()["model"] == "gemini-2.5-flash"
+
+
+def test_switching_provider_keeps_conversation_history(home, monkeypatch):
+    from engilink import gui, keystore
+    from engilink.agent import ScriptedProvider
+
+    monkeypatch.setattr(keystore, "get_key", lambda provider="anthropic", service="EngiLink": provider + "K" * 30)
+    made = []
+    monkeypatch.setattr(gui, "make_provider", lambda pid, key, model: made.append(pid) or ScriptedProvider([]))
+    api = gui.Api()
+    api._runner = lambda: object()
+    api.set_model("m1")
+    agent = api._get_agent()
+    agent.messages.append({"role": "user", "content": "halo"})
+    api.set_provider("groq")
+    api.set_model("m2")
+    assert api._get_agent() is agent and agent.messages == [{"role": "user", "content": "halo"}]
+    assert made == ["gemini", "groq"]
 
 
 def test_open_url_only_allows_known_names(monkeypatch):
