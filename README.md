@@ -5,11 +5,15 @@ Menghubungkan Claude dengan perangkat lunak teknik. Konektor pertama: **AutoCAD*
 ## Untuk pengguna
 
 1. Unduh `EngiLink-Setup-X.Y.Z.exe` dari halaman [Releases](../../releases/latest) dan jalankan. Python tidak perlu dipasang.
-2. Pasang [Claude Code](https://claude.ai/install) dan login dengan akun Claude Anda sendiri (atau pakai Claude desktop).
-3. Buka EngiLink, klik **Hubungkan ke Claude Code** (atau **Claude desktop**).
-4. Buka AutoCAD dengan satu gambar aktif, lalu jalankan `claude` dan minta, misalnya: "gambar persegi panjang 100x50".
+2. Buka EngiLink. Di dalam jendelanya ada terminal yang menjalankan **Claude Code**. Jika Claude Code belum terpasang, klik **Pasang Claude Code**: pemasang resmi dijalankan di terminal itu dan Anda bisa melihat semuanya. Lalu login dengan akun Claude Anda sendiri.
+3. Buka AutoCAD (bukan LT) dengan satu gambar aktif. Titik hijau "AutoCAD" di bar atas menandakan sudah tersambung.
+4. Di terminal EngiLink, minta misalnya: "gambar persegi panjang 100x50".
 
-EngiLink memeriksa pembaruan sendiri saat dibuka dan memasangnya setelah Anda setuju.
+Folder kerja Claude Code bisa diganti lewat tombol folder di bar atas. Tombol **Mulai ulang** memulai sesi baru. EngiLink memeriksa pembaruan sendiri dan memasangnya setelah Anda setuju.
+
+Syarat: Windows 10/11, Microsoft Edge WebView2 Runtime (sudah ada di Windows 11 dan hampir semua Windows 10), dan Git for Windows (dibutuhkan Claude Code di Windows).
+
+Alat EngiLink dipasang ke sesi lewat `claude --mcp-config`, jadi tidak mengubah pengaturan global Claude Code Anda.
 
 ## Tool yang tersedia untuk Claude
 
@@ -26,7 +30,9 @@ python -m engilink gui        # jendela
 python -m engilink serve      # server MCP (stdio)
 ```
 
-Struktur: `src/engilink/` (inti), `src/engilink/connectors/` (satu berkas per aplikasi; tambahkan di `connectors/__init__.py`), `packaging/` (installer Inno Setup, uji asap).
+Struktur: `src/engilink/` (inti), `src/engilink/webui/` (antarmuka: HTML/JS + xterm.js), `src/engilink/connectors/` (satu berkas per aplikasi; tambahkan di `connectors/__init__.py`), `packaging/` (build, installer Inno Setup, uji asap).
+
+Jendela memakai pywebview (WebView2) dengan xterm.js; Claude Code dijalankan di ConPTY lewat pywinpty. `python -m engilink` atau `EngiLink.exe --selftest` menguji jendela, xterm.js, jembatan JS↔Python, dan keluaran PTY end-to-end (dijalankan otomatis di CI).
 
 ## Merilis versi baru
 
