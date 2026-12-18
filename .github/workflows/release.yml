@@ -1,0 +1,92 @@
+name: Release
+
+# Rilis otomatis: push tag, mis. `git tag v0.1.0 && git push origin v0.1.0`.
+# Tag dengan tanda "-" (v0.2.0-beta1) menjadi pre-release dan tidak ditawarkan ke pembaruan otomatis.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Versi dari tag
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') {
+            Write-Error "Nama tag tidak valid: $env:TAG (contoh: v1.2.3)"; exit 1
+          }
+          $v = $env:TAG.Substring(1)
+          "__version__ = '$v'" | Set-Content -Encoding utf8 src/engilink/_version.py
+          "VERSION=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Pasang dependensi
+        run: pip install -r requirements-dev.txt
+
+      - name: Tes
+        run: python -m pytest -q
+
+      - name: Build server MCP (konsol)
+        run: >
+          python -m PyInstaller --noconfirm --clean --console --name engilink-server
+          --paths src --copy-metadata mcp
+          --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32com.client
+          src/engilink/launch_server.py
+
+      - name: Build aplikasi GUI (tanpa konsol)
+        run: >
+          python -m PyInstaller --noconfirm --clean --windowed --name EngiLink
+          --paths src
+          --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32com.client
+          src/engilink/launch_gui.py
+
+      - name: Uji asap hasil build
+        shell: pwsh
+        run: |
+          python packaging/smoke_test.py dist\engilink-server\engilink-server.exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $p = Start-Process -FilePath dist\EngiLink\EngiLink.exe -ArgumentList "--selftest" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Error "EngiLink.exe --selftest gagal ($($p.ExitCode))"; exit 1 }
+
+      - name: Buat installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+          }
+          & $iscc "/DAppVersion=$env:VERSION" packaging\installer.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $f = Get-Item "dist-installer\EngiLink-Setup-$env:VERSION.exe"
+          $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
+          "$h  $($f.Name)" | Out-File -Encoding ascii dist-installer\SHA256SUMS.txt
+          Get-Content dist-installer\SHA256SUMS.txt
+
+      - name: Terbitkan rilis
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist-installer/EngiLink-Setup-*.exe
+            dist-installer/SHA256SUMS.txt
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

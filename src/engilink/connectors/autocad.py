@@ -1,0 +1,161 @@
+"""Konektor AutoCAD lewat COM (Windows, AutoCAD penuh; LT tidak didukung)."""
+from __future__ import annotations
+
+import os
+import re
+
+# Perintah yang bisa menjalankan program/kode lain. AI tidak boleh memakainya.
+BLOCKED_COMMANDS = {
+    "SHELL", "STARTAPP", "RUN", "VBARUN", "VBALOAD", "VBAMAN", "NETLOAD",
+    "APPLOAD", "ARX", "ARXLOAD", "LISP", "VLISP", "VLIDE", "BROWSER",
+    "HYPERLINK", "OPEN", "QUIT", "EXIT", "CLOSE", "CLOSEALL",
+}
+
+
+def check_command(command: str) -> str | None:
+    """Kembalikan alasan penolakan, atau None kalau perintah boleh dikirim."""
+    if not command or not command.strip():
+        return "Perintah kosong."
+    if "\n" in command or "\r" in command:
+        return "Hanya satu baris perintah per panggilan."
+    stripped = command.strip()
+    if stripped[0] in "(!":
+        return "Ekspresi LISP tidak diizinkan."
+    first = re.split(r"\s+", stripped, maxsplit=1)[0]
+    name = first.lstrip("_.-'").upper()
+    if name in BLOCKED_COMMANDS:
+        return f"Perintah {name} diblokir karena bisa menjalankan program lain."
+    return None
+
+
+def check_script_path(path: str) -> str | None:
+    if not path.lower().endswith(".scr"):
+        return "Hanya file .scr yang boleh dijalankan."
+    if not os.path.isfile(path):
+        return f"File tidak ditemukan: {path}"
+    if '"' in path:
+        return "Path tidak boleh mengandung tanda kutip."
+    return None
+
+
+class AutoCADConnector:
+    name = "autocad"
+
+    # --- akses COM (import malas agar modul ini bisa dites di non-Windows) ---
+    @staticmethod
+    def _doc():
+        import pythoncom
+        import win32com.client
+
+        pythoncom.CoInitialize()
+        app = win32com.client.Dispatch("AutoCAD.Application")
+        return app.ActiveDocument
+
+    @staticmethod
+    def _pt(x: float, y: float, z: float = 0.0):
+        import pythoncom
+        import win32com.client
+
+        return win32com.client.VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, (x, y, z))
+
+    @staticmethod
+    def _flat(values):
+        import pythoncom
+        import win32com.client
+
+        return win32com.client.VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, values)
+
+    def status(self) -> tuple[bool, str]:
+        try:
+            doc = self._doc()
+            return True, f"Tersambung ke AutoCAD (gambar: {doc.Name})"
+        except ImportError:
+            return False, "Komponen COM Windows tidak tersedia."
+        except Exception as exc:  # noqa: BLE001 - tampilkan apa adanya ke pengguna
+            return False, ("AutoCAD tidak terdeteksi. Buka AutoCAD (bukan LT) "
+                           f"dengan satu gambar aktif. Detail: {exc}")
+
+    def register(self, mcp) -> None:
+        doc = self._doc
+        pt = self._pt
+
+        @mcp.tool()
+        def autocad_status() -> str:
+            """Cek apakah AutoCAD tersambung dan nama gambar aktif."""
+            return self.status()[1]
+
+        @mcp.tool()
+        def draw_line(x1: float, y1: float, x2: float, y2: float) -> str:
+            """Gambar garis di model space."""
+            doc().ModelSpace.AddLine(pt(x1, y1), pt(x2, y2))
+            return "Garis dibuat"
+
+        @mcp.tool()
+        def draw_circle(cx: float, cy: float, radius: float) -> str:
+            """Gambar lingkaran dengan pusat (cx, cy) dan jari-jari radius."""
+            doc().ModelSpace.AddCircle(pt(cx, cy), radius)
+            return "Lingkaran dibuat"
+
+        @mcp.tool()
+        def draw_rectangle(x: float, y: float, width: float, height: float) -> str:
+            """Gambar persegi panjang tertutup dengan sudut kiri bawah (x, y)."""
+            coords = [x, y, x + width, y, x + width, y + height, x, y + height]
+            poly = doc().ModelSpace.AddLightWeightPolyline(self._flat(coords))
+            poly.Closed = True
+            return "Persegi panjang dibuat"
+
+        @mcp.tool()
+        def add_text(x: float, y: float, text: str, height: float = 2.5) -> str:
+            """Tambahkan teks satu baris."""
+            doc().ModelSpace.AddText(text, pt(x, y), height)
+            return "Teks ditambahkan"
+
+        @mcp.tool()
+        def list_layers() -> list[str]:
+            """Daftar nama layer pada gambar aktif."""
+            layers = doc().Layers
+            return [layers.Item(i).Name for i in range(layers.Count)]
+
+        @mcp.tool()
+        def create_layer(name: str, color_index: int = 7) -> str:
+            """Buat layer baru dengan warna ACI (1-255)."""
+            layer = doc().Layers.Add(name)
+            layer.Color = color_index
+            return f"Layer '{name}' dibuat"
+
+        @mcp.tool()
+        def get_entities(limit: int = 50) -> list[dict]:
+            """Ringkasan entitas di model space (jenis dan layer)."""
+            ms = doc().ModelSpace
+            return [
+                {"type": ms.Item(i).ObjectName, "layer": ms.Item(i).Layer}
+                for i in range(min(ms.Count, limit))
+            ]
+
+        @mcp.tool()
+        def save_document() -> str:
+            """Simpan gambar aktif."""
+            doc().Save()
+            return "Gambar disimpan"
+
+        @mcp.tool()
+        def run_command(command: str) -> str:
+            """Kirim satu perintah AutoCAD, misalnya "_.CIRCLE 0,0 50".
+
+            Pakai awalan "_." agar tidak tergantung bahasa AutoCAD. LISP, SHELL,
+            dan perintah pemuat program diblokir.
+            """
+            reason = check_command(command)
+            if reason:
+                return f"Ditolak: {reason}"
+            doc().SendCommand(command.strip() + "\n")
+            return f"Perintah dikirim: {command.strip()}"
+
+        @mcp.tool()
+        def run_script(path: str) -> str:
+            """Jalankan file .scr (path lengkap Windows) di gambar aktif."""
+            reason = check_script_path(path)
+            if reason:
+                return f"Ditolak: {reason}"
+            doc().SendCommand(f'_.SCRIPT "{path}"\n')
+            return f"Script dijalankan: {path}"

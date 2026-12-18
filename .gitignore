@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+build/
+dist/
+dist-installer/
+*.spec
+*.bak
+src/engilink/_version.py
+.pytest_cache/
