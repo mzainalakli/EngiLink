@@ -7,7 +7,12 @@ dynamic = ["version"]
 dependencies = [
     "mcp<2",
     "pywin32; sys_platform == 'win32'",
+    "pywebview; sys_platform == 'win32'",
+    "pywinpty; sys_platform == 'win32'",
 ]
+
+[tool.setuptools.package-data]
+engilink = ["webui/*", "webui/vendor/*"]
 
 [build-system]
 requires = ["setuptools>=68"]

@@ -1,0 +1,33 @@
+:root { --bg:#14161a; --panel:#1c1f26; --line:#2b2f3a; --text:#e6e8ee; --muted:#9aa1b2; --accent:#4f8cff; --ok:#3ecf8e; --bad:#ef5b5b; --warn:#f0b429; }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text);
+  font: 13px/1.45 "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+body { display: flex; flex-direction: column; }
+#bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--panel);
+  border-bottom: 1px solid var(--line); flex: 0 0 auto; }
+.brand { font-weight: 600; letter-spacing: .2px; margin-right: 8px; }
+.brand span { color: var(--muted); font-weight: 400; margin-left: 4px; }
+.spacer { flex: 1; }
+.btn, .chip { background: #262a34; color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+  padding: 5px 10px; font: inherit; cursor: pointer; }
+.btn:hover, .chip:hover { background: #2e3340; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { filter: brightness(1.1); }
+.chip { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; background: var(--muted); }
+.dot.on { background: var(--ok); } .dot.off { background: var(--bad); }
+.banner { padding: 8px 14px; background: #20304d; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; }
+.banner.err { background: #4a2326; }
+.banner .grow { flex: 1; }
+#stage { position: relative; flex: 1 1 auto; min-height: 0; }
+#term { position: absolute; inset: 0; padding: 8px 6px 4px 10px; background: #000; }
+.xterm-viewport { background-color: #000 !important; }
+.hidden { display: none !important; }
+.card { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(560px, 90%);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 22px 24px; }
+.card h1 { margin: 0 0 8px; font-size: 18px; }
+.card.small { width: min(360px, 90%); text-align: center; }
+.overlay { position: absolute; inset: 0; background: rgba(0,0,0,.55); }
+pre { background: #0d0f13; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; overflow-x: auto; color: #c9d1e0; }
+.muted { color: var(--muted); } .warn { color: var(--warn); }
+.card .btn { margin: 6px 8px 0 0; }

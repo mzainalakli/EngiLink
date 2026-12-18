@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 
 # Perintah yang bisa menjalankan program/kode lain. AI tidak boleh memakainya.
 BLOCKED_COMMANDS = {
@@ -42,13 +43,23 @@ class AutoCADConnector:
     name = "autocad"
 
     # --- akses COM (import malas agar modul ini bisa dites di non-Windows) ---
-    @staticmethod
-    def _doc():
+    _com = threading.local()
+
+    @classmethod
+    def _doc(cls):
         import pythoncom
         import win32com.client
 
-        pythoncom.CoInitialize()
-        app = win32com.client.Dispatch("AutoCAD.Application")
+        if not getattr(cls._com, "ready", False):
+            pythoncom.CoInitialize()
+            cls._com.ready = True
+        try:
+            # Hanya menyambung ke AutoCAD yang sudah berjalan (tidak menjalankannya sendiri).
+            app = win32com.client.GetActiveObject("AutoCAD.Application")
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(
+                "AutoCAD belum berjalan. Buka AutoCAD (bukan LT) dengan satu gambar aktif."
+            ) from exc
         return app.ActiveDocument
 
     @staticmethod
@@ -72,8 +83,7 @@ class AutoCADConnector:
         except ImportError:
             return False, "Komponen COM Windows tidak tersedia."
         except Exception as exc:  # noqa: BLE001 - tampilkan apa adanya ke pengguna
-            return False, ("AutoCAD tidak terdeteksi. Buka AutoCAD (bukan LT) "
-                           f"dengan satu gambar aktif. Detail: {exc}")
+            return False, str(exc) or "AutoCAD tidak terdeteksi."
 
     def register(self, mcp) -> None:
         doc = self._doc

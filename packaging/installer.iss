@@ -45,3 +45,30 @@ Name: "{autodesktop}\EngiLink"; Filename: "{app}\EngiLink.exe"; Tasks: desktopic
 Filename: "{app}\EngiLink.exe"; Description: "Jalankan EngiLink"; Flags: nowait postinstall skipifsilent
 ; Setelah pembaruan senyap, buka lagi aplikasinya.
 Filename: "{app}\EngiLink.exe"; Flags: nowait; Check: WizardSilent
+
+[Code]
+const
+  WebView2Guid = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+
+function WebView2Installed(): Boolean;
+var
+  Version: String;
+begin
+  Result :=
+    RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\' + WebView2Guid, 'pv', Version) or
+    RegQueryStringValue(HKLM64, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\' + WebView2Guid, 'pv', Version) or
+    RegQueryStringValue(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\' + WebView2Guid, 'pv', Version);
+  if Result then
+    Result := (Version <> '') and (Version <> '0.0.0.0');
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  Result := True;
+  if (not WebView2Installed()) and (not WizardSilent()) then
+    MsgBox('EngiLink membutuhkan Microsoft Edge WebView2 Runtime (sudah ada di Windows 11 dan ' +
+           'sebagian besar Windows 10).' + #13#10 + #13#10 +
+           'Jika EngiLink tidak mau terbuka, pasang dari:' + #13#10 +
+           'https://developer.microsoft.com/microsoft-edge/webview2/' + #13#10 + #13#10 +
+           'Anda tetap bisa melanjutkan pemasangan.', mbInformation, MB_OK);
+end;

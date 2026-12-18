@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>EngiLink</title>
+<link rel="stylesheet" href="vendor/xterm.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="bar">
+  <div class="brand">EngiLink <span id="ver"></span></div>
+  <button id="btn-folder" class="chip" title="Folder kerja Claude Code">📁 <span id="folder">…</span></button>
+  <span class="spacer"></span>
+  <button id="btn-acad" class="chip"><span id="acad-dot" class="dot off"></span> AutoCAD</button>
+  <button id="btn-restart" class="btn">Mulai ulang</button>
+  <button id="btn-update" class="btn">Cek pembaruan</button>
+</header>
+
+<div id="banner" class="banner hidden"></div>
+
+<main id="stage">
+  <div id="term"></div>
+
+  <section id="setup" class="card hidden">
+    <h1>Pasang Claude Code</h1>
+    <p>EngiLink menjalankan Claude Code milik Anda di jendela ini. Anda login dengan akun Claude Anda sendiri.</p>
+    <p id="setup-git" class="warn hidden">Git for Windows belum terdeteksi. Claude Code di Windows membutuhkannya: git-scm.com.</p>
+    <p class="muted">Tombol di bawah menjalankan pemasang resmi Claude Code di terminal ini, dan Anda bisa melihat semua yang dijalankan:</p>
+    <pre id="setup-cmd"></pre>
+    <button id="btn-install" class="btn primary">Pasang Claude Code</button>
+    <button id="btn-recheck" class="btn">Saya sudah memasangnya</button>
+  </section>
+
+  <section id="ended" class="overlay hidden">
+    <div class="card small">
+      <p id="ended-text">Sesi selesai.</p>
+      <button id="btn-again" class="btn primary">Mulai lagi</button>
+    </div>
+  </section>
+</main>
+
+<script src="vendor/xterm.js"></script>
+<script src="vendor/addon-fit.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
