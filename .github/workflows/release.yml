@@ -1,20 +1,31 @@
 name: Release
 
-# Rilis otomatis: push tag, mis. `git tag v0.1.0 && git push origin v0.1.0`.
-# Tag dengan tanda "-" (v0.2.0-beta1) menjadi pre-release dan tidak ditawarkan ke pembaruan otomatis.
+# Dua cara merilis:
+#  1) Dari GitHub: Actions -> Release -> Run workflow -> isi versi (mis. 0.1.0).
+#     Workflow membuat tag v0.1.0 sendiri.
+#  2) Dari terminal: `git tag v0.1.0 && git push origin v0.1.0`.
+# Versi dengan tanda "-" (0.2.0-beta1) menjadi pre-release dan tidak ditawarkan ke pembaruan otomatis.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versi rilis tanpa huruf v, mis. 0.1.0"
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release
   cancel-in-progress: false
 
 jobs:
   release:
+    # Rilis manual hanya dari branch main.
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,17 +35,25 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Versi dari tag
+      - name: Tentukan versi
         shell: pwsh
         env:
-          TAG: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') {
-            Write-Error "Nama tag tidak valid: $env:TAG (contoh: v1.2.3)"; exit 1
+          if ($env:EVENT -eq 'workflow_dispatch') {
+            $tag = 'v' + $env:INPUT_VERSION.Trim().TrimStart('v')
+          } else {
+            $tag = $env:REF_NAME
           }
-          $v = $env:TAG.Substring(1)
+          if ($tag -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') {
+            Write-Error "Versi tidak valid: $tag (contoh: v1.2.3)"; exit 1
+          }
+          $v = $tag.Substring(1)
           "__version__ = '$v'" | Set-Content -Encoding utf8 src/engilink/_version.py
           "VERSION=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "TAG_NAME=$tag" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
       - name: Pasang dependensi
         run: pip install -r requirements-dev.txt
@@ -85,8 +104,10 @@ jobs:
       - name: Terbitkan rilis
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.TAG_NAME }}
+          target_commitish: ${{ github.sha }}
           files: |
             dist-installer/EngiLink-Setup-*.exe
             dist-installer/SHA256SUMS.txt
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(env.TAG_NAME, '-') }}

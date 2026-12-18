@@ -30,6 +30,9 @@ Struktur: `src/engilink/` (inti), `src/engilink/connectors/` (satu berkas per ap
 
 ## Merilis versi baru
 
+Dari GitHub: **Actions → Release → Run workflow**, isi versi (mis. `0.1.0`). Workflow membuat tag sendiri.
+Atau dari terminal:
+
 ```
 git tag v0.1.0
 git push origin v0.1.0
