@@ -23,7 +23,8 @@ class ProviderInfo:
     stream_usage: bool = True     # mendukung stream_options.include_usage
     only_free_models: bool = False
     exclude: tuple[str, ...] = ("embed", "whisper", "tts", "guard", "moderation", "imagen",
-                                "veo", "aqa", "learnlm", "audio", "transcribe", "image")
+                                "veo", "aqa", "learnlm", "audio", "transcribe", "image", "robotics",
+                                "computer-use", "live", "native", "thinking-exp")
     note: str = FREE_NOTE
 
 
@@ -115,12 +116,17 @@ def filter_models(provider_id: str, payload: dict) -> list[str]:
 
 
 def sort_by_preference(ids: list[str], prefer: tuple[str, ...]) -> list[str]:
-    def rank(mid: str) -> tuple[int, str]:
+    """Urut: nama persis di daftar preferensi dulu, lalu yang mengandung kata preferensi;
+    versi preview/eksperimental dan varian ringan diturunkan karena sering ditolak atau dibatasi."""
+    def rank(mid: str) -> tuple[int, int, str]:
         low = mid.lower()
+        risky = 1 if any(w in low for w in ("preview", "exp", "latest", "-0")) else 0
+        if low in prefer:
+            return (prefer.index(low), risky, mid)
         for i, word in enumerate(prefer):
             if word in low:
-                return (i, mid)
-        return (len(prefer), mid)
+                return (len(prefer) + i, risky, mid)
+        return (2 * len(prefer), risky, mid)
     return sorted(set(ids), key=rank)
 
 

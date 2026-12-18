@@ -82,7 +82,7 @@ def test_long_quota_wait_is_not_retried_and_message_is_friendly():
     assert "Kuota" in msg and "Google Gemini" in msg
 
 
-@pytest.mark.parametrize("status,word", [(401, "tidak valid"), (404, "Model tidak ditemukan"),
+@pytest.mark.parametrize("status,word", [(401, "menolak permintaan"), (404, "Model tidak ditemukan"),
                                          (402, "Saldo"), (503, "bermasalah")])
 def test_error_messages(status, word):
     err = ProviderError(status, "x")

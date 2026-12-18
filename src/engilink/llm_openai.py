@@ -204,7 +204,8 @@ def friendly_provider_error(exc: Exception, info: ProviderInfo | None = None) ->
     if isinstance(exc, ProviderError):
         s, text = exc.status, exc.message.lower()
         if s in (401, 403):
-            return f"API key {name} tidak valid atau tidak punya izin. Periksa key di Pengaturan."
+            return (f"{name} menolak permintaan ({s}): {exc.message[:220]}. "
+                    "Periksa key, atau pilih model lain di Pengaturan.")
         if s == 404:
             return "Model tidak ditemukan atau tidak tersedia untuk key ini. Pilih model lain di Pengaturan."
         if s == 429:
