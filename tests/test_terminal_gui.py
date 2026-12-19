@@ -349,3 +349,15 @@ def test_terminal_upload_saves_under_work_folder_with_unique_names(home):
     assert a["ref"] == "@uploads/Denah_Lantai_1.png" and b["ref"] == "@uploads/Denah_Lantai_1_1.png"
     from pathlib import Path
     assert Path(a["path"]).read_bytes() == b"x"
+
+
+def test_css_keeps_terminal_view_absolutely_positioned():
+    """Regresi v0.5.0: aturan ID `#view-term{position:relative}` menimpa .view dan membuat terminal setinggi 0."""
+    import re
+    from pathlib import Path
+
+    css = (Path(__file__).parent.parent / "src" / "engilink" / "webui" / "style.css").read_text(encoding="utf-8")
+    for block in re.findall(r"([^{}]+)\{([^}]*)\}", css):
+        selectors, body = block
+        if "#view-term" in selectors.replace("#view-term #term", "") and "position" in body:
+            raise AssertionError(f"#view-term tidak boleh mengatur position: {selectors.strip()}")
