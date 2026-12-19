@@ -63,3 +63,10 @@ Aplikasi membaca rilis terbaru dari GitHub, mengunduh `EngiLink-Setup-*.exe`, me
 - **Tanda tangan kode (code signing)** belum ada. Tanpa itu Windows SmartScreen akan menampilkan peringatan, dan pembaruan hanya terlindungi oleh checksum dari rilis yang sama. Tambahkan penandatanganan di workflow sebelum distribusi komersial.
 - Belum ada **lisensi** pada repo ini (semua hak dilindungi). Pilih lisensi atau syarat penggunaan sebelum dibagikan.
 - Jangan memakai kata "AutoCAD" atau "Claude" sebagai bagian nama produk; keduanya merek pihak lain.
+
+## Melampirkan file
+
+Di tab **Chat**, klik 📎, seret file ke jendela, atau tempel gambar (Ctrl+V). Yang didukung: gambar (png, jpg, webp), PDF, Excel (xlsx), CSV/teks, dan DXF; maksimal 5 file per pesan, 10 MB per file. Isi file tidak dikirim semuanya: AI mendapat daftar dan ringkasan, lalu membaca bagian yang perlu. Gambar hanya terbaca oleh model yang mendukung gambar (Gemini dan Claude); model lain diberi tahu agar menyarankan ganti model. File DWG belum bisa dibaca langsung; simpan dulu sebagai DXF atau PDF dari AutoCAD. Isi lampiran dikirim ke penyedia AI yang Anda pilih.
+
+Di tab **Claude Code**, seret file ke terminal: file disalin ke folder `uploads` di folder kerja dan rujukan `@uploads/nama-file` diketikkan otomatis.
+

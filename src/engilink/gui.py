@@ -12,7 +12,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-from . import APP_NAME, __version__, keystore, providers, settings, setup_claude, updater
+from . import APP_NAME, __version__, attachments, keystore, providers, settings, setup_claude, updater
 from .agent import (DEFAULT_MODEL, MODELS, Agent, friendly_error, list_models, make_provider,
                     validate_key)
 from .connectors.autocad import AutoCADConnector
@@ -90,6 +90,7 @@ class Api:
         self._agent_key: str | None = None
         self._tool_runner: ToolRunner | None = None
         self._provider_factory = None  # bisa diganti untuk pengujian
+        self._attach_store = None
         self._busy = threading.Event()
         self._stop = threading.Event()
         self._confirms: dict[str, dict] = {}
@@ -246,8 +247,81 @@ class Api:
         self._agent.provider.model = model
         return self._agent
 
-    def chat_send(self, text: str) -> dict:
+    # ---------- lampiran ----------
+    def _store(self) -> attachments.AttachmentStore:
+        if self._attach_store is None:
+            folder = settings.data_dir() / "attachments"
+            if folder.is_dir():  # sisa sesi sebelumnya
+                for old in folder.iterdir():
+                    if old.is_file():
+                        old.unlink(missing_ok=True)
+            self._attach_store = attachments.AttachmentStore(folder)
+        return self._attach_store
+
+    def attach_pick(self) -> dict:
+        """Dialog pilih file (tombol klip)."""
+        import webview
+
+        kind = getattr(getattr(webview, "FileDialog", None), "OPEN", None)
+        if kind is None:
+            kind = webview.OPEN_DIALOG
+        exts = ";".join("*" + e for e in sorted(attachments.IMAGE_EXT | attachments.TEXT_EXT
+                                                | attachments.SHEET_EXT | {".pdf", ".dxf"}))
+        picked = self._window.create_file_dialog(
+            kind, allow_multiple=True, file_types=(f"Dokumen dan gambar ({exts})", "Semua file (*.*)"))
+        if not picked:
+            return {"ok": True, "items": [], "errors": []}
+        items, errors = [], []
+        for path in list(picked)[: attachments.MAX_PER_MESSAGE]:
+            try:
+                items.append(self._store().add_path(path).public())
+            except attachments.AttachmentError as exc:
+                errors.append(str(exc))
+        return {"ok": True, "items": items, "errors": errors}
+
+    def attach_data(self, name: str, data_b64: str) -> dict:
+        """File dari seret-letakkan atau tempel gambar (isi dikirim sebagai base64)."""
+        import base64
+        import binascii
+
+        try:
+            raw = base64.b64decode((data_b64 or "").split(",")[-1], validate=False)
+        except (binascii.Error, ValueError):
+            return {"ok": False, "message": "File tidak bisa dibaca."}
+        try:
+            return {"ok": True, "item": self._store().add_bytes(name, raw).public()}
+        except attachments.AttachmentError as exc:
+            return {"ok": False, "message": str(exc)}
+
+    def attach_remove(self, attachment_id: str) -> dict:
+        att = self._store().items.pop(attachment_id, None)
+        if att:
+            att.path.unlink(missing_ok=True)
+        return {"ok": True}
+
+    def terminal_upload(self, name: str, data_b64: str) -> dict:
+        """Seret file ke terminal Claude Code: simpan di folder kerja/uploads, kembalikan rujukan @path."""
+        import base64
+
+        raw = base64.b64decode((data_b64 or "").split(",")[-1], validate=False)
+        if len(raw) > attachments.MAX_BYTES * 3:
+            return {"ok": False, "message": "File terlalu besar (maks 30 MB)."}
+        clean = attachments.safe_name(name).replace(" ", "_")
+        folder = settings.work_folder(self._settings) / "uploads"
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / clean
+        n = 1
+        while target.exists():
+            target = folder / f"{Path(clean).stem}_{n}{Path(clean).suffix}"
+            n += 1
+        target.write_bytes(raw)
+        return {"ok": True, "ref": f"@uploads/{target.name}", "path": str(target)}
+
+    def chat_send(self, text: str, attachment_ids: list | None = None) -> dict:
         text = (text or "").strip()
+        ids = [i for i in (attachment_ids or []) if i in self._store().items][: attachments.MAX_PER_MESSAGE]
+        if not text and ids:
+            text = "Tolong lihat lampiran ini."
         if not text:
             return {"ok": False, "message": ""}
         if self._busy.is_set():
@@ -261,13 +335,14 @@ class Api:
                     "message": "Masukkan API key dulu di Pengaturan."}
         self._busy.set()
         self._stop.clear()
-        threading.Thread(target=self._chat_worker, args=(agent, text), daemon=True).start()
+        agent.attachments = self._store()
+        threading.Thread(target=self._chat_worker, args=(agent, text, ids), daemon=True).start()
         return {"ok": True}
 
-    def _chat_worker(self, agent: Agent, text: str) -> None:
+    def _chat_worker(self, agent: Agent, text: str, ids: list[str] | None = None) -> None:
         emit = _Emitter(lambda ev: self._js("__chat", ev))
         try:
-            agent.run_turn(text, emit, self._stop, self._confirm)
+            agent.run_turn(text, emit, self._stop, self._confirm, ids)
         except Exception as exc:  # noqa: BLE001
             agent.repair()
             emit({"type": "error",
@@ -302,6 +377,8 @@ class Api:
             return {"ok": False, "message": "Tunggu sampai selesai atau klik Berhenti."}
         if self._agent:
             self._agent.reset()
+        if self._attach_store is not None:
+            self._attach_store.clear()
         return {"ok": True}
 
     def undo(self) -> dict:
@@ -446,6 +523,46 @@ def main() -> None:
         raise SystemExit(1)
 
 
+def _attachments_selftest() -> str:
+    """Buat satu file tiap jenis, lalu baca lewat AttachmentStore. Mengembalikan pesan galat atau ''."""
+    import io
+
+    try:
+        import ezdxf
+        from openpyxl import Workbook
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            store = attachments.AttachmentStore(tmp_path / "att")
+            buf = io.BytesIO()
+            Image.new("RGB", (300, 200), (255, 255, 255)).save(buf, "PDF")
+            pdf = store.add_bytes("uji.pdf", buf.getvalue())
+            if pdf.pages != 1 or not store.read("uji.pdf").image_b64:
+                return "PDF"
+            buf = io.BytesIO()
+            Image.new("RGB", (50, 50)).save(buf, "PNG")
+            if not store.read(store.add_bytes("uji.png", buf.getvalue()).name).image_b64:
+                return "gambar"
+            wb = Workbook()
+            wb.active.append(["a", 1])
+            buf = io.BytesIO()
+            wb.save(buf)
+            store.add_bytes("uji.xlsx", buf.getvalue())
+            if "a\t1" not in store.read("uji.xlsx").text:
+                return "Excel"
+            doc = ezdxf.new()
+            doc.modelspace().add_line((0, 0), (5, 5))
+            dxf_path = tmp_path / "uji.dxf"
+            doc.saveas(dxf_path)
+            store.add_path(dxf_path)
+            if "LINE" not in store.read("uji.dxf").text:
+                return "DXF"
+        return ""
+    except Exception as exc:  # noqa: BLE001
+        return f"{type(exc).__name__}: {exc}"
+
+
 def selftest() -> int:
     """Uji menyeluruh untuk CI: jendela, xterm.js, jembatan JS<->Python, dan PTY.
     Hasil ditulis ke %TEMP%/engilink-selftest.txt. Kode 0 = sehat."""
@@ -523,6 +640,12 @@ def selftest() -> int:
                 return log("keyring: key tidak terbaca kembali")
             keystore.delete_key(service="EngiLink-selftest")
             log("keyring ok")
+
+            # pembaca lampiran (PDF, Excel, DXF, gambar) harus ikut terbungkus di exe
+            problem = _attachments_selftest()
+            if problem:
+                return log("lampiran gagal: " + problem)
+            log("pembaca lampiran (PDF/Excel/DXF/gambar) ok")
 
             # TLS ke server Claude dari dalam aplikasi (tanpa key: respons 401 pun membuktikan koneksi)
             import httpx

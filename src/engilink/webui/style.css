@@ -102,3 +102,17 @@ label select { display: block; width: 100%; margin-top: 4px; }
 .pcard.paid span { color: var(--muted); }
 .status { max-width: 760px; margin: 0 auto 8px; padding: 0 18px; color: var(--warn); font-size: 12.5px; }
 #model-label { margin-right: 12px; }
+
+/* ---- lampiran ---- */
+.tray { max-width: 760px; margin: 0 auto 6px; padding: 0 18px; display: flex; flex-wrap: wrap; gap: 6px; }
+.fchip { display: inline-flex; align-items: center; gap: 6px; background: #1c1f26; border: 1px solid var(--line); border-radius: 999px; padding: 3px 6px 3px 10px; font-size: 12.5px; max-width: 100%; }
+.fchip .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.fchip .sz { color: var(--muted); }
+.fchip button { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 4px; }
+.fchip button:hover { color: var(--text); }
+.fchip.busy { opacity: .6; }
+.bubble .files { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.bubble .files span { background: rgba(255,255,255,.12); border-radius: 999px; padding: 1px 9px; font-size: 12px; }
+#btn-attach { padding: 6px 10px; }
+.dropmask { position: absolute; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; background: rgba(23,35,61,.88); border: 2px dashed var(--accent); color: var(--text); font-size: 15px; pointer-events: none; }
+#chat, #view-term { position: relative; }

@@ -60,6 +60,8 @@ def to_openai_messages(system: str, messages: list[dict], vision: bool) -> list[
             out.append({"role": "user", "content": content})
             continue
         images: list[dict] = []
+        user_text: list[str] = []
+        user_images: list[dict] = []
         for b in content:
             if b["type"] == "tool_result":
                 parts = b.get("content") or []
@@ -70,7 +72,16 @@ def to_openai_messages(system: str, messages: list[dict], vision: bool) -> list[
                 if vision:
                     images += [p for p in parts if p.get("type") == "image"]
             elif b["type"] == "text":
-                out.append({"role": "user", "content": b["text"]})
+                user_text.append(b["text"])
+            elif b["type"] == "image" and vision:
+                user_images.append(b)
+        if user_text or user_images:
+            if user_images:
+                out.append({"role": "user", "content": [{"type": "text", "text": "\n".join(user_text) or "(gambar)"}] + [
+                    {"type": "image_url", "image_url": {"url": f"data:{p['source']['media_type']};base64,{p['source']['data']}"}}
+                    for p in user_images]})
+            else:
+                out.append({"role": "user", "content": "\n".join(user_text)})
         if images:
             out.append({"role": "user", "content": [{"type": "text", "text": "Pratinjau gambar dari hasil tool di atas:"}] + [
                 {"type": "image_url", "image_url": {"url": f"data:{p['source']['media_type']};base64,{p['source']['data']}"}}
@@ -103,6 +114,10 @@ class OpenAICompatProvider:
         self._key = api_key
         self._client = client or httpx.Client(timeout=httpx.Timeout(120.0, connect=20.0))
         self._sleep = sleep
+
+    @property
+    def vision(self) -> bool:
+        return self.info.vision
 
     @property
     def headers(self) -> dict:

@@ -181,3 +181,12 @@ def test_key_prefix_checks_and_public_list():
     assert providers.looks_like_key("anthropic", "sk-ant-api03-" + "b" * 20)
     ids = [p["id"] for p in providers.public_list()]
     assert ids[0] == providers.DEFAULT_PROVIDER == "gemini" and "anthropic" in ids
+
+
+def test_user_images_are_sent_only_to_vision_models():
+    img = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAA"}}
+    msgs = [{"role": "user", "content": [{"type": "text", "text": "lihat"}, img]}]
+    with_vision = to_openai_messages("sys", msgs, True)
+    assert with_vision[-1]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+    without = to_openai_messages("sys", msgs, False)
+    assert without[-1] == {"role": "user", "content": "lihat"}

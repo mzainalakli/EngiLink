@@ -52,9 +52,12 @@
     </div>
 
     <div id="chat" class="chat hidden">
+      <div id="chat-drop" class="dropmask hidden">Lepas file untuk dilampirkan</div>
       <div id="messages"></div>
       <div id="examples" class="examples"></div>
+      <div id="attach-tray" class="tray hidden"></div>
       <div id="composer">
+        <button id="btn-attach" class="btn" title="Lampirkan file (gambar, PDF, Excel, CSV, DXF). Bisa juga seret file ke sini atau tempel gambar.">📎</button>
         <textarea id="chat-input" rows="1" placeholder="Tulis perintah, mis. “gambar persegi panjang 100x50”"></textarea>
         <button id="btn-send" class="btn primary">Kirim</button>
       </div>
@@ -71,6 +74,7 @@
   <!-- ===== TERMINAL CLAUDE CODE ===== -->
   <section id="view-term" class="view hidden">
     <div id="term"></div>
+    <div id="term-drop" class="dropmask hidden">Lepas file untuk menambahkannya ke Claude Code</div>
     <section id="setup" class="card hidden">
       <h1>Pasang Claude Code</h1>
       <p>Tab ini menjalankan Claude Code milik Anda. Anda login dengan akun Claude Anda sendiri.</p>

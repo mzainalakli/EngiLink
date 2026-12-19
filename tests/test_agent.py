@@ -232,3 +232,81 @@ def test_high_level_tools_call_com_correctly(monkeypatch):
                                         "start_angle_deg": 0, "end_angle_deg": 90}).is_error
     assert calls[1] == ("arc", 5, 0.0, round(math.pi / 2, 4))
     assert "10.0" in runner.call("add_dimension", {"x1": 0, "y1": 0, "x2": 10, "y2": 0}).text
+
+
+# ---------- lampiran ----------
+def _png():
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (200, 100), (10, 20, 30)).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _agent_with_files(tmp_path, turns, vision=True):
+    from engilink.attachments import AttachmentStore
+
+    store = AttachmentStore(tmp_path / "att")
+    prov = ScriptedProvider(turns)
+    prov.vision = vision
+    ag = Agent(prov, FakeRunner())
+    ag.attachments = store
+    return ag, prov, store
+
+
+def test_attachment_listing_and_image_go_to_vision_model(tmp_path):
+    ag, prov, store = _agent_with_files(tmp_path, [_text("ok")])
+    a = store.add_bytes("sketsa.png", _png())
+    b = store.add_bytes("data.csv", b"a,b\n1,2")
+    events = []
+    ag.run_turn("gambar ini", events.append, threading.Event(), lambda *x: (True, False), [a.id, b.id])
+    content = prov.requests[0][0]["content"]
+    assert content[0]["type"] == "text" and "sketsa.png" in content[0]["text"] and "data.csv" in content[0]["text"]
+    assert [p["type"] for p in content[1:]] == ["image"]  # hanya gambar yang dikirim langsung
+
+
+def test_text_only_model_gets_warning_not_image(tmp_path):
+    ag, prov, store = _agent_with_files(tmp_path, [_text("ok")], vision=False)
+    a = store.add_bytes("sketsa.png", _png())
+    ag.run_turn("lihat", lambda e: None, threading.Event(), lambda *x: (True, False), [a.id])
+    content = prov.requests[0][0]["content"]
+    assert len(content) == 1 and "tidak bisa melihat gambar" in content[0]["text"]
+
+
+def test_baca_lampiran_tool_is_offered_and_answered_locally(tmp_path):
+    ag, prov, store = _agent_with_files(
+        tmp_path, [_tool("baca_lampiran", {"name": "data.csv"}), _text("selesai")])
+    a = store.add_bytes("data.csv", b"tinggi,3200\n")
+    ev = []
+    ag.run_turn("baca", ev.append, threading.Event(), lambda *x: (True, False), [a.id])
+    assert ag.runner.calls == []                       # tidak diteruskan ke AutoCAD
+    assert any(t["name"] == "baca_lampiran" for t in ag._tools)
+    result = prov.requests[1][-1]["content"][0]
+    assert "3200" in result["content"][-1]["text"] and not result["is_error"]
+
+
+def test_reading_image_with_text_only_model_is_an_error(tmp_path):
+    ag, prov, store = _agent_with_files(
+        tmp_path, [_tool("baca_lampiran", {"name": "sketsa.png"}), _text("maaf")], vision=False)
+    store.add_bytes("sketsa.png", _png())
+    ag.run_turn("baca", lambda e: None, threading.Event(), lambda *x: (True, False), [])
+    result = prov.requests[1][-1]["content"][0]
+    assert result["is_error"] and "tidak bisa melihat gambar" in result["content"][-1]["text"]
+
+
+def test_old_user_images_are_pruned_keeping_latest(tmp_path):
+    ag, prov, store = _agent_with_files(tmp_path, [_text("1"), _text("2")])
+    a = store.add_bytes("a.png", _png())
+    b = store.add_bytes("b.png", _png())
+    ag.run_turn("satu", lambda e: None, threading.Event(), lambda *x: (True, False), [a.id])
+    ag.run_turn("dua", lambda e: None, threading.Event(), lambda *x: (True, False), [b.id])
+    imgs = [m for m in ag.messages if m["role"] == "user" and isinstance(m["content"], list)
+            and any(p.get("type") == "image" for p in m["content"])]
+    assert len(imgs) == 1 and "b.png" in imgs[0]["content"][0]["text"]
+
+
+def test_reset_clears_attachments(tmp_path):
+    ag, _, store = _agent_with_files(tmp_path, [])
+    p = store.add_bytes("a.txt", b"x").path
+    ag.reset()
+    assert not p.exists()

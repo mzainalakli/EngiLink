@@ -2,6 +2,9 @@ mcp<2
 anthropic
 keyring
 pillow
+pypdfium2
+openpyxl
+ezdxf
 httpx
 pywin32; sys_platform == "win32"
 pywebview; sys_platform == "win32"

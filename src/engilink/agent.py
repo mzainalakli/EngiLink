@@ -30,6 +30,7 @@ Cara kerja:
 - Jika ukuran penting tidak disebut, pakai ukuran standar yang wajar dan katakan asumsinya, atau tanya satu pertanyaan singkat bila sangat menentukan.
 - Pakai tool gambar khusus (draw_*, add_text, add_dimension, create_layer) lebih dulu. Untuk bentuk dengan banyak sisi, pakai SATU panggilan draw_polyline dengan daftar titik, bukan banyak draw_line. run_command hanya bila tool khusus tidak cukup; ia meminta izin pengguna.
 - Isi parameter tool persis sesuai namanya dan hanya dengan angka bila tipenya angka. Jika tool mengembalikan error, baca pesannya, perbaiki parameter, lalu coba lagi. Kerjakan satu langkah pada satu waktu.
+- Jika pengguna melampirkan file, daftar dan ringkasannya ada di pesan. Baca isinya dengan tool baca_lampiran seperlunya (jangan membaca semuanya sekaligus). Untuk gambar kerja atau PDF hasil scan, pakai as_image=true. Angka yang kamu baca dari gambar bisa keliru: sebutkan ukuran yang kamu ambil dan minta pengguna memeriksanya bila penting.
 - Jawab dalam bahasa yang dipakai pengguna, ringkas dan tanpa jargon. Jelaskan apa yang sudah dibuat dalam satu atau dua kalimat."""
 
 
@@ -43,6 +44,8 @@ class Turn:
 
 # ---------------------------------------------------------------------------
 class AnthropicProvider:
+    vision = True
+
     def __init__(self, api_key: str, model: str = DEFAULT_MODEL) -> None:
         import anthropic
 
@@ -159,6 +162,7 @@ class ScriptedProvider:
     """Provider palsu berisi jawaban yang sudah ditentukan (untuk tes dan selftest)."""
 
     model = "scripted"
+    vision = True
 
     def __init__(self, turns: list[Turn]) -> None:
         self._turns = list(turns)
@@ -188,6 +192,19 @@ def prune_old_images(messages: list[dict], keep_last: int = 1) -> None:
             ]
 
 
+def prune_user_images(messages: list[dict]) -> None:
+    """Gambar lampiran hanya disimpan pada pesan terbaru yang memuatnya; sisanya jadi catatan teks."""
+    holders = [m for m in messages if m["role"] == "user" and isinstance(m["content"], list)
+               and any(b.get("type") == "image" for b in m["content"])]
+    for message in holders[:-1]:
+        message["content"] = [
+            {"type": "text", "text": "[gambar lampiran lama dihapus; baca lagi dengan baca_lampiran bila perlu]"}
+            if b.get("type") == "image" else b for b in message["content"]]
+
+
+MAX_IMAGES_PER_MESSAGE = 3
+
+
 @dataclass
 class Agent:
     provider: object
@@ -196,10 +213,39 @@ class Agent:
     messages: list[dict] = field(default_factory=list)
     always_allow: bool = False
     _tools: list[dict] | None = None
+    attachments: object | None = None   # AttachmentStore
+
+    @property
+    def vision(self) -> bool:
+        return bool(getattr(self.provider, "vision", True))
 
     def reset(self) -> None:
         self.messages.clear()
         self.always_allow = False
+        if self.attachments is not None:
+            self.attachments.clear()
+
+    def _user_content(self, text: str, attachment_ids: list[str]):
+        store = self.attachments
+        if not attachment_ids or store is None:
+            return text
+        listing = store.listing(list(attachment_ids))
+        body = text + "\n\n[Lampiran dari pengguna]\n" + listing
+        images = [store.get(i) for i in attachment_ids]
+        images = [a for a in images if a is not None and a.kind == "image"]
+        parts: list[dict] = []
+        if images and self.vision:
+            for a in images[:MAX_IMAGES_PER_MESSAGE]:
+                r = store.read(a.name)
+                if r.image_b64:
+                    parts.append({"type": "image", "source": {
+                        "type": "base64", "media_type": r.image_mime, "data": r.image_b64}})
+            if len(images) > MAX_IMAGES_PER_MESSAGE:
+                body += f"\n(Hanya {MAX_IMAGES_PER_MESSAGE} gambar pertama yang dilampirkan langsung; sisanya lewat baca_lampiran.)"
+        elif images:
+            body += ("\n(Model ini tidak bisa melihat gambar. Jelaskan itu kepada pengguna dan sarankan "
+                     "memilih model/penyedia yang mendukung gambar, misalnya Google Gemini, di Pengaturan.)")
+        return [{"type": "text", "text": body}] + parts
 
     def repair(self) -> None:
         """Setelah galat di tengah giliran: pastikan riwayat tetap valid untuk permintaan berikutnya."""
@@ -216,15 +262,20 @@ class Agent:
 
     def run_turn(self, text: str, emit: Callable[[dict], None],
                  stop: threading.Event,
-                 confirm: Callable[[str, str, dict], tuple[bool, bool]]) -> None:
+                 confirm: Callable[[str, str, dict], tuple[bool, bool]],
+                 attachment_ids: list[str] | None = None) -> None:
         """Satu giliran: pesan pengguna -> (model -> tool)* -> jawaban akhir."""
         if self._tools is None:
-            self._tools = self.runner.definitions()
-        self.messages.append({"role": "user", "content": text})
+            self._tools = list(self.runner.definitions())
+        if self.attachments is not None and not any(t["name"] == "baca_lampiran" for t in self._tools):
+            from .attachments import TOOL_DEFINITION
+            self._tools.append(dict(TOOL_DEFINITION))
+        self.messages.append({"role": "user", "content": self._user_content(text, attachment_ids or [])})
         self.runner.begin_turn()
         try:
             for _ in range(MAX_STEPS):
                 prune_old_images(self.messages)
+                prune_user_images(self.messages)
                 turn = self.provider.stream(
                     self.messages, self._tools, self.system,
                     on_text=lambda d: emit({"type": "text", "delta": d}),
@@ -243,6 +294,19 @@ class Agent:
         finally:
             self.runner.end_turn()
 
+    def _read_attachment(self, args: dict) -> ToolResult:
+        if self.attachments is None:
+            return ToolResult("Tidak ada lampiran.", is_error=True)
+        try:
+            page = int(args["page"]) if args.get("page") is not None else None
+        except (TypeError, ValueError):
+            return ToolResult("Parameter page harus angka.", is_error=True)
+        r = self.attachments.read(str(args.get("name", "")), page, bool(args.get("as_image")))
+        if r.image_b64 and not self.vision:
+            return ToolResult(r.text + "\nModel ini tidak bisa melihat gambar, jadi isi gambar tidak terbaca. "
+                              "Beri tahu pengguna dan sarankan memakai model yang mendukung gambar.", is_error=True)
+        return ToolResult(r.text, r.image_b64, r.image_mime, r.is_error)
+
     def _run_tools(self, content, emit, stop, confirm) -> list[dict]:
         results = []
         for block in content:
@@ -252,6 +316,8 @@ class Agent:
             emit({"type": "tool_start", "id": tid, "name": name, "input": args})
             if stop.is_set():
                 result = ToolResult("Dibatalkan oleh pengguna.", is_error=True)
+            elif name == "baca_lampiran":
+                result = self._read_attachment(args)
             elif name in NEEDS_CONFIRM and not self.always_allow:
                 allowed, always = confirm(tid, name, args)
                 self.always_allow = self.always_allow or (allowed and always)

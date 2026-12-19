@@ -141,7 +141,8 @@ def test_public_api_surface_is_only_intended_methods():
                       "choose_folder", "test_autocad", "check_update", "check_update_quiet",
                       "install_update", "chat_send", "chat_stop", "chat_confirm", "chat_reset",
                       "undo", "save_key", "delete_key", "set_model", "set_mode", "open_url",
-                      "set_provider", "list_models"}
+                      "set_provider", "list_models", "attach_pick", "attach_data",
+                      "attach_remove", "terminal_upload"}
 
 
 # ---------- chat lewat Api ----------
@@ -307,3 +308,44 @@ def test_open_url_only_allows_known_names(monkeypatch):
     api.open_url("https://jahat.example.com")
     api.open_url("../etc/passwd")
     assert opened == [gui.URLS["console_keys"]]
+
+
+def test_attach_data_and_chat_send_with_attachment(home, monkeypatch):
+    import base64
+    import threading
+
+    from engilink import gui, keystore
+    from engilink.agent import ScriptedProvider, Turn
+
+    monkeypatch.setattr(keystore, "get_key", lambda provider="anthropic", service="EngiLink": "K" * 30)
+    prov = ScriptedProvider([Turn([{"type": "text", "text": "ok"}], "end_turn", (1, 1))])
+    api = gui.Api()
+    api._provider_factory = lambda key, model: prov
+    api._runner = lambda: type("R", (), {"definitions": lambda s: [], "begin_turn": lambda s: None,
+                                         "end_turn": lambda s: None})()
+    events, done = [], threading.Event()
+    api._js = lambda fn, ev=None: (events.append(ev), ev and ev.get("type") == "usage" and done.set())
+
+    bad = api.attach_data("virus.exe", base64.b64encode(b"MZ").decode())
+    assert bad["ok"] is False and "tidak didukung" in bad["message"]
+    res = api.attach_data("catatan.txt", "data:text/plain;base64," + base64.b64encode(b"judul\n" + b"x" * 200 + b"\nRAHASIA-DI-BARIS-DUA").decode())
+    assert res["ok"]
+    assert api.chat_send("", [res["item"]["id"], "id-palsu"])["ok"]
+    assert done.wait(5)
+    first = prov.requests[0][0]["content"]
+    assert "catatan.txt" in first[0]["text"] and "RAHASIA-DI-BARIS-DUA" not in first[0]["text"]  # isi tidak ikut dikirim
+    assert api.attach_remove(res["item"]["id"])["ok"]
+
+
+def test_terminal_upload_saves_under_work_folder_with_unique_names(home):
+    import base64
+
+    from engilink import gui
+
+    api = gui.Api()
+    data = base64.b64encode(b"x").decode()
+    a = api.terminal_upload("Denah Lantai 1.png", data)
+    b = api.terminal_upload("Denah Lantai 1.png", data)
+    assert a["ref"] == "@uploads/Denah_Lantai_1.png" and b["ref"] == "@uploads/Denah_Lantai_1_1.png"
+    from pathlib import Path
+    assert Path(a["path"]).read_bytes() == b"x"

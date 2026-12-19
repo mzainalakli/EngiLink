@@ -152,7 +152,7 @@ const TOOL_LABELS = {
   save_document: "Menyimpan gambar", run_command: "Menjalankan perintah AutoCAD",
   run_script: "Menjalankan script", autocad_status: "Mengecek koneksi AutoCAD",
   engilink_version: "Mengecek versi EngiLink", draw_polyline: "Menggambar polyline",
-  draw_arc: "Menggambar busur", add_dimension: "Menambah dimensi",
+  draw_arc: "Menggambar busur", baca_lampiran: "Membaca lampiran", add_dimension: "Menambah dimensi",
 };
 const EXAMPLES = [
   "Gambar persegi panjang 100x50 mm",
@@ -166,9 +166,15 @@ let totalIn = 0, totalOut = 0;
 
 function scrollDown() { const m = $("messages"); m.scrollTop = m.scrollHeight; }
 
-function addUser(text) {
+function addUser(text, files) {
   const wrap = el("div", "msg user");
-  wrap.appendChild(el("div", "bubble", text));
+  const bubble = el("div", "bubble", text);
+  if (files && files.length) {
+    const row = el("div", "files");
+    files.forEach((f) => row.appendChild(el("span", "", "📎 " + f.name)));
+    bubble.appendChild(row);
+  }
+  wrap.appendChild(bubble);
   $("messages").appendChild(wrap);
   scrollDown();
 }
@@ -323,15 +329,108 @@ function showChatOrOnboard() {
   }
 }
 
+// ---------- lampiran ----------
+const MAX_FILES = 5;
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+let pending = [];        // {id, name, size, summary}
+let uploading = 0;
+
+const fmtSize = (n) => (n < 1048576 ? Math.max(1, Math.round(n / 1024)) + " KB" : (n / 1048576).toFixed(1) + " MB");
+
+function renderTray() {
+  const tray = $("attach-tray");
+  tray.innerHTML = "";
+  pending.forEach((f) => {
+    const chip = el("span", "fchip");
+    chip.title = f.summary || f.name;
+    chip.appendChild(el("span", "nm", f.name));
+    chip.appendChild(el("span", "sz", fmtSize(f.size)));
+    const x = el("button", "", "×");
+    x.title = "Hapus lampiran";
+    x.onclick = async () => { pending = pending.filter((p) => p.id !== f.id); renderTray(); await api.attach_remove(f.id); };
+    chip.appendChild(x);
+    tray.appendChild(chip);
+  });
+  if (uploading) tray.appendChild(el("span", "fchip busy", "Membaca file…"));
+  tray.classList.toggle("hidden", !pending.length && !uploading);
+}
+
+function readAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result).split(",")[1] || "");
+    fr.onerror = () => reject(fr.error);
+    fr.readAsDataURL(file);
+  });
+}
+
+async function attachFiles(files) {
+  for (const file of files) {
+    if (pending.length >= MAX_FILES) { showBanner("Maksimal " + MAX_FILES + " lampiran per pesan.", true); break; }
+    if (file.size > MAX_FILE_BYTES) { showBanner("“" + file.name + "” terlalu besar (maks 10 MB).", true); continue; }
+    uploading++; renderTray();
+    try {
+      const r = await api.attach_data(file.name || "gambar.png", await readAsBase64(file));
+      if (r.ok) pending.push(r.item); else showBanner(r.message, true);
+    } catch (e) { showBanner("File tidak bisa dibaca.", true); }
+    uploading--; renderTray();
+  }
+}
+
+$("btn-attach").onclick = async () => {
+  if (pending.length >= MAX_FILES) { showBanner("Maksimal " + MAX_FILES + " lampiran per pesan.", true); return; }
+  const r = await api.attach_pick();
+  (r.items || []).forEach((it) => { if (pending.length < MAX_FILES) pending.push(it); });
+  (r.errors || []).forEach((m) => showBanner(m, true));
+  renderTray();
+};
+
+// seret-letakkan dan tempel gambar
+function hasFiles(e) { return e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"); }
+function dropZone(zoneId, maskId, onFiles) {
+  const zone = $(zoneId), mask = $(maskId);
+  let depth = 0;
+  zone.addEventListener("dragenter", (e) => { if (hasFiles(e)) { e.preventDefault(); depth++; mask.classList.remove("hidden"); } });
+  zone.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+  zone.addEventListener("dragleave", () => { depth = Math.max(0, depth - 1); if (!depth) mask.classList.add("hidden"); });
+  zone.addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault(); depth = 0; mask.classList.add("hidden");
+    onFiles(Array.from(e.dataTransfer.files));
+  });
+}
+dropZone("chat", "chat-drop", attachFiles);
+$("chat-input").addEventListener("paste", (e) => {
+  const files = Array.from(e.clipboardData ? e.clipboardData.files : []);
+  if (files.length) { e.preventDefault(); attachFiles(files); }
+});
+// cegah browser membuka file bila dilepas di luar area
+["dragover", "drop"].forEach((t) => window.addEventListener(t, (e) => { if (hasFiles(e)) e.preventDefault(); }));
+
+// seret file ke terminal Claude Code: disalin ke folder kerja/uploads lalu rujukannya diketik
+dropZone("view-term", "term-drop", async (files) => {
+  const refs = [];
+  for (const file of files) {
+    if (file.size > 30 * 1048576) { showBanner("“" + file.name + "” terlalu besar (maks 30 MB).", true); continue; }
+    const r = await api.terminal_upload(file.name, await readAsBase64(file));
+    if (r.ok) refs.push(r.ref); else showBanner(r.message, true);
+  }
+  if (refs.length && termStarted) { api.write(refs.join(" ") + " "); term.focus(); }
+  else if (refs.length) showBanner("Mulai Claude Code dulu, lalu seret file lagi.", true);
+});
+
 async function sendMessage(text) {
   text = (text === undefined ? $("chat-input").value : text).trim();
-  if (!text || busy) return;
+  if ((!text && !pending.length) || busy || uploading) return;
   $("chat-input").value = "";
   autoGrow();
   $("examples").innerHTML = "";
-  addUser(text);
+  const files = pending;
+  pending = [];
+  renderTray();
+  addUser(text || "Tolong lihat lampiran ini.", files);
   setBusy(true);
-  const r = await api.chat_send(text);
+  const r = await api.chat_send(text, files.map((f) => f.id));
   if (!r.ok) {
     setBusy(false);
     if (r.need_key) { await refreshState(); showChatOrOnboard(); } else addError(r.message);
@@ -355,6 +454,8 @@ $("btn-undo").onclick = async () => {
 $("btn-new").onclick = async () => {
   const r = await api.chat_reset();
   if (!r.ok) { showBanner(r.message, true); return; }
+  pending = [];
+  renderTray();
   $("messages").innerHTML = "";
   totalIn = totalOut = 0;
   $("usage").textContent = "";
